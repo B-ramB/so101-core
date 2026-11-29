@@ -111,6 +111,10 @@ Options: `MujocoFollower(control_hz=30, camera=False, viewer=False, scene="scene
 `MujocoFollower` and the real arm's `RealFollower` both implement `so101.robot.Follower`: the same methods, keys and
 units. `RealFollower` wraps lerobot's follower and converts to and from degrees at the hardware edge.
 
+`so101.make_follower("sim")` creates the `MujocoFollower` wrapped in `SafeFollower`, and `make_follower("real")` the
+real one, so the same control code runs on both; see [use-in-your-project.md](use-in-your-project.md). On macOS,
+`viewer=True` needs the script to run under `mjpython` (`uv run --extra sim mjpython script.py`) instead of `python`.
+
 ## Teleoperate the sim with the leader arm
 
 ```bash

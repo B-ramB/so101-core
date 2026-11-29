@@ -30,6 +30,15 @@ Code that needs the arms, a camera, the network or a terminal is replaced with `
 for the prompts, `subprocess.run` for lerobot's calibration and `hf buckets sync`, and `detect_arm_ports`,
 `detect_camera` and `ensure_port_access` for the USB setup. Ports that must exist are temp files.
 
+## Examples
+
+`examples/` holds runnable scripts for your own control code; they are not part of the installed package.
+`tests/test_robot.py` runs `examples/joint_control.py` for 1 s in the sim (a `sim` test).
+
+```bash
+uv run --extra sim python examples/joint_control.py
+```
+
 ## Markers
 
 | Marker     | Meaning                                                  | Runs by default |

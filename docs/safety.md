@@ -1,7 +1,8 @@
 # Safety: `SafeFollower`
 
 `so101.safety.SafeFollower` wraps a follower, real or sim, and checks every command before it reaches the arm.
-`so101-teleop` always uses it (real arm and `--sim`). Use it in your own control code too:
+`so101-teleop` always uses it (real arm and `--sim`), and `so101.make_follower()` returns the follower wrapped in it
+(see [use-in-your-project.md](use-in-your-project.md)). To wrap a follower yourself:
 
 ```python
 from so101.safety import SafeFollower

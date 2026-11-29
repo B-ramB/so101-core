@@ -21,14 +21,27 @@ In this repository:
 uv sync                 # add --extra sim for MuJoCo
 ```
 
-In another project, from a local checkout (changes are picked up immediately) or from GitHub:
+In another project (Python 3.12), with the sim:
 
 ```bash
-uv add --editable ../so101-core
-uv add "so101-core @ git+https://github.com/B-ramB/so101-core"
+uv init --python 3.12 my-arm-project && cd my-arm-project
+uv add "so101-core[sim] @ git+https://github.com/B-ramB/so101-core@v0.2.0"
+uv run so101-fetch-urdfs
 ```
 
-See [docs/use-in-your-project.md](docs/use-in-your-project.md) for the config folder and where to start in your own code.
+Your control code then gets the arm from `make_follower`, the same code for the sim and the real arm, behind the
+safety layer:
+
+```python
+from so101 import make_follower
+
+with make_follower("sim") as arm:      # or "real": uses so101_config/arm_config.json
+    obs = arm.get_observation()        # {"shoulder_pan.pos": ..., ..., "gripper.pos": ...} in radians
+    arm.send_action({"wrist_flex.pos": 0.3})
+```
+
+See [docs/use-in-your-project.md](docs/use-in-your-project.md) for the whole workflow, the config folder, pinning and
+updating, and [examples/joint_control.py](examples/joint_control.py) for a runnable example.
 
 ## Quick start
 
@@ -74,5 +87,5 @@ See [docs/index.md](docs/index.md) for all pages:
 - [Units and joints](docs/units-and-joints.md): model radians and the joint mapping
 - [Simulation](docs/simulation.md): the MuJoCo model and `--sim`
 - [Safety](docs/safety.md): `SafeFollower` and what it does not protect against
-- [Use in your project](docs/use-in-your-project.md): installing so101 in another project
+- [Use in your project](docs/use-in-your-project.md): installing so101 in another project, `make_follower`, sim → real
 - [Development](docs/development.md): tests, lint, CI

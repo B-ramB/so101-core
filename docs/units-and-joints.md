@@ -23,8 +23,9 @@ reads 0° / 50 %. `uv run so101-view-urdf` draws the models in that stance.
 
 In so101 these units only exist inside `RealLeader` and `RealFollower` (`so101.hardware.adapters`). They wrap
 lerobot's leader and follower, keep their keys (`"<joint>.pos"`) and convert every value with the mapping below;
-`so101.hardware.devices.make_leader` / `make_follower` return them. Everything after that works in radians: the
-teleop loop, the Rerun view (models and joint plots) and the sim (`MujocoFollower`).
+`so101.hardware.devices.make_leader_device` / `make_follower_device` return them, each on its own. Everything after
+that works in radians: the teleop loop, the Rerun view (models and joint plots), the sim (`MujocoFollower`) and
+`so101.make_follower`.
 
 Real and sim share one interface, `so101.robot.Follower` / `Leader`:
 

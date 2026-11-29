@@ -10,9 +10,22 @@ Code that controls an arm (the teleop loop, a controller, the safety wrapper) is
 
 These are Protocols: the classes don't inherit from them, they just have these members. Keys follow lerobot:
 `"<joint>.pos"` for joint positions (radians), the camera name (`"wrist"`) for an HxWx3 image.
+
+`make_follower` is the entry point for your own control code: the same call gives the sim or the real arm, wrapped in
+`SafeFollower`.
+
+    from so101 import make_follower
+
+    with make_follower("sim") as arm:      # or "real": uses so101_config/arm_config.json
+        obs = arm.get_observation()        # {"shoulder_pan.pos": ..., ..., "gripper.pos": ...} in radians
+        arm.send_action({"wrist_flex.pos": 0.3})
 """
 
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from so101.safety import SafeFollower, Workspace
+    from so101.sim.follower import MujocoFollower
 
 
 @runtime_checkable
@@ -54,3 +67,62 @@ class Leader(Protocol):
     def get_action(self) -> dict[str, float]:
         """The leader's joint positions in radians (`"<joint>.pos"`)."""
         ...
+
+
+def make_follower(
+    kind: Literal["sim", "real"] = "sim",
+    *,
+    safe: bool = True,
+    camera: bool = False,
+    viewer: bool = False,
+    control_hz: int = 30,
+    workspace: "Workspace | None" = None,
+) -> "SafeFollower | MujocoFollower":
+    """The follower to control, not connected yet: use it as a context manager (`with make_follower() as arm:`).
+
+    kind: "sim" for the MuJoCo sim (`MujocoFollower`, needs the `sim` extra and the URDFs from
+        `uv run so101-fetch-urdfs`), "real" for the real arm from so101_config/arm_config.json (`uv run so101-setup`).
+    safe: wrap the follower in `SafeFollower` (limits from so101_config/safety.json). `safe=False` is only accepted
+        for "sim"; the real arm always gets the safety layer.
+    camera: put the wrist camera image in the observation as `"wrist"`.
+    viewer: open the MuJoCo viewer ("sim" only; on macOS run your script with `mjpython` instead of `python`).
+    control_hz: sim only: each `send_action` advances the sim by 1/control_hz s. Pace your loop at the same rate.
+    workspace: narrow the workspace from safety.json for this task (`SafeFollower(workspace=...)`); never widens it.
+
+    Exits with a hint when "real" is asked for before `so101-setup` has run.
+    """
+    if kind not in ("sim", "real"):
+        raise ValueError(f'kind must be "sim" or "real", got {kind!r}')
+    if kind == "real" and not safe:
+        raise ValueError('make_follower("real", safe=False) is not allowed: the real arm always gets SafeFollower.')
+    if kind == "real" and viewer:
+        raise ValueError("viewer=True is only for the sim.")
+    if workspace is not None and not safe:
+        raise ValueError("workspace is applied by SafeFollower; it needs safe=True.")
+
+    if kind == "sim":
+        try:
+            from so101.sim.follower import MujocoFollower
+        except ModuleNotFoundError as e:
+            if e.name != "mujoco":
+                raise
+            raise ImportError(
+                'make_follower("sim") needs MuJoCo: install so101-core with the sim extra, e.g. '
+                '`uv add "so101-core[sim] @ ..."` or `uv sync --extra sim`.'
+            ) from e
+        robot = MujocoFollower(control_hz=control_hz, camera=camera, viewer=viewer)
+    else:
+        from so101.config import load_config
+        from so101.hardware.devices import make_follower_device
+        from so101.paths import VIS_CONFIG_PATH
+        from so101.viz.config import VisualizationConfig
+
+        config = load_config(roles=("follower",))
+        vis = VisualizationConfig(VIS_CONFIG_PATH)  # the joint mapping between the arm's degrees and radians
+        robot, _ = make_follower_device(config, camera, vis.joint_calibration)
+
+    if not safe:
+        return robot
+    from so101.safety import SafeFollower
+
+    return SafeFollower(robot, workspace=workspace)
