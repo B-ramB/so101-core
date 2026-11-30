@@ -76,6 +76,7 @@ def make_follower(
     camera: bool = False,
     viewer: bool = False,
     control_hz: int = 30,
+    scene: str | None = None,
     workspace: "Workspace | None" = None,
 ) -> "SafeFollower | MujocoFollower":
     """The follower to control, not connected yet: use it as a context manager (`with make_follower() as arm:`).
@@ -87,6 +88,8 @@ def make_follower(
     camera: put the wrist camera image in the observation as `"wrist"`.
     viewer: open the MuJoCo viewer ("sim" only; on macOS run your script with `mjpython` instead of `python`).
     control_hz: sim only: each `send_action` advances the sim by 1/control_hz s. Pace your loop at the same rate.
+    scene: sim only: the scene file in so101_config/mujoco/ (default scene_box.xml; "so101.xml" for the arm alone). A
+        scene of your own goes in that folder next to the generated so101.xml, which it includes.
     workspace: narrow the workspace from safety.json for this task (`SafeFollower(workspace=...)`); never widens it.
 
     Exits with a hint when "real" is asked for before `so101-setup` has run.
@@ -97,6 +100,8 @@ def make_follower(
         raise ValueError('make_follower("real", safe=False) is not allowed: the real arm always gets SafeFollower.')
     if kind == "real" and viewer:
         raise ValueError("viewer=True is only for the sim.")
+    if kind == "real" and scene is not None:
+        raise ValueError("scene is only for the sim.")
     if workspace is not None and not safe:
         raise ValueError("workspace is applied by SafeFollower; it needs safe=True.")
 
@@ -110,7 +115,8 @@ def make_follower(
                 'make_follower("sim") needs MuJoCo: install so101-core with the sim extra, e.g. '
                 '`uv add "so101-core[sim] @ ..."` or `uv sync --extra sim`.'
             ) from e
-        robot = MujocoFollower(control_hz=control_hz, camera=camera, viewer=viewer)
+        scene_arg = {} if scene is None else {"scene": scene}  # None: MujocoFollower's default scene
+        robot = MujocoFollower(control_hz=control_hz, camera=camera, viewer=viewer, **scene_arg)
     else:
         from so101.config import load_config
         from so101.hardware.devices import make_follower_device

@@ -51,7 +51,7 @@ to fetch them as well.
 ## `make_follower`
 
 ```python
-make_follower(kind="sim", *, safe=True, camera=False, viewer=False, control_hz=30, workspace=None)
+make_follower(kind="sim", *, safe=True, camera=False, viewer=False, control_hz=30, scene=None, workspace=None)
 ```
 
 It returns the follower, not connected yet. Use it as a context manager: `with` connects it, and on the way out
@@ -64,6 +64,7 @@ It returns the follower, not connected yet. Use it as a context manager: `with` 
 | `camera` | the wrist camera image in the observation as `"wrist"` |
 | `viewer` | sim only: open the MuJoCo viewer. On macOS the viewer needs `mjpython`: `uv run mjpython control.py` |
 | `control_hz` | sim only: each `send_action` advances the sim by 1/`control_hz` s. Pace your loop at the same rate |
+| `scene` | sim only: the scene file in `so101_config/mujoco/`, by default `scene_box.xml`; `"so101.xml"` is the arm alone. A scene of your own (a task's table and objects) goes in that folder and includes `so101.xml`, see [simulation.md](simulation.md) |
 | `workspace` | narrow the workspace from `safety.json` for this task, e.g. `Workspace(z_min=0.05)` from `so101.safety`; it never widens it |
 
 What you get is a `so101.robot.Follower`: `get_observation()` returns `{"shoulder_pan.pos": ..., ..., "gripper.pos":
