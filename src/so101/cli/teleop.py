@@ -39,7 +39,7 @@ import time
 import warnings
 
 from so101.config import load_config
-from so101.hardware.devices import make_follower, make_leader
+from so101.hardware.devices import make_follower_device, make_leader_device
 from so101.paths import FOLLOWER_URDF, SAFETY_CONFIG_PATH, VIS_CONFIG_PATH, pretty
 from so101.robot import Follower, Leader
 from so101.safety import SafeFollower
@@ -120,11 +120,11 @@ def main() -> None:
     vis = VisualizationConfig(VIS_CONFIG_PATH)  # the joint mapping between the leader's degrees and radians
     # The camera image is only used for the visualization.
     use_camera = not (args.no_camera or args.no_rerun)
-    teleop = make_leader(config, vis.joint_calibration)
+    teleop = make_leader_device(config, vis.joint_calibration)
     if args.sim:
         robot, camera_size = make_sim_follower(args.hz, use_camera, args.scene)
     else:
-        robot, camera_size = make_follower(config, use_camera, vis.joint_calibration)
+        robot, camera_size = make_follower_device(config, use_camera, vis.joint_calibration)
     robot = SafeFollower(robot)
     print(f"Safety limits from {pretty(SAFETY_CONFIG_PATH)} (soft joint limits, max step per frame).")
 

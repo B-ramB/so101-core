@@ -1,7 +1,7 @@
-"""Create the lerobot follower robot (with optional wrist camera) and leader teleoperator from the arm config.
+"""Create the real follower (with optional wrist camera) and the real leader from the arm config, each on its own.
 
-Both come as `RealLeader` / `RealFollower` (`so101.hardware.adapters`): joint values in model radians, the so101
-standard.
+Both come as `RealFollower` / `RealLeader` (`so101.hardware.adapters`): joint values in model radians, the so101
+standard. These are the bare devices; `so101.make_follower("real")` wraps the follower in `SafeFollower`.
 """
 
 from collections.abc import Callable
@@ -12,7 +12,7 @@ from so101.hardware.adapters import RealFollower, RealLeader
 from so101.paths import CALIBRATION_DIR
 
 
-def make_leader(config: dict, calibration: Callable[[], JointCalibration]) -> RealLeader:
+def make_leader_device(config: dict, calibration: Callable[[], JointCalibration]) -> RealLeader:
     from lerobot.teleoperators import make_teleoperator_from_config
     from lerobot.teleoperators.so_leader import SOLeaderTeleopConfig
 
@@ -22,7 +22,7 @@ def make_leader(config: dict, calibration: Callable[[], JointCalibration]) -> Re
     return RealLeader(teleop, calibration)
 
 
-def make_follower(
+def make_follower_device(
     config: dict, use_camera: bool, calibration: Callable[[], JointCalibration]
 ) -> tuple[RealFollower, tuple[int, int] | None]:
     """The follower, and the wrist camera's (width, height) when the camera is in use."""

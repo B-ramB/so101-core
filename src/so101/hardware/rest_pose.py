@@ -61,9 +61,9 @@ def record_rest_pose(follower, path: Path = SAFETY_CONFIG_PATH, wait: Callable[[
 
 def setup_rest_pose(config: dict, path: Path = SAFETY_CONFIG_PATH) -> dict[str, float]:
     """`record_rest_pose` for the follower in the arm config (`so101.config.load_config()` / `save_config`)."""
-    from so101.hardware.devices import make_follower
+    from so101.hardware.devices import make_follower_device
     from so101.viz.config import VisualizationConfig
 
     vis = VisualizationConfig(VIS_CONFIG_PATH)
-    follower, _ = make_follower(config, use_camera=False, calibration=vis.joint_calibration)
+    follower, _ = make_follower_device(config, use_camera=False, calibration=vis.joint_calibration)
     return record_rest_pose(follower, path)
