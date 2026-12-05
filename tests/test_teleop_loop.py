@@ -52,9 +52,11 @@ class FakeFollower(FakeDevice):
 class FakeVisualizer:
     def __init__(self):
         self.steps = []
+        self.sent = []
 
-    def log_step(self, obs, action):
+    def log_step(self, obs, action, sent=None, t=None):
         self.steps.append((obs, action))
+        self.sent.append(sent)
 
 
 def test_forwards_each_action_and_logs_it():
@@ -65,6 +67,7 @@ def test_forwards_each_action_and_logs_it():
     assert follower.sent == expected
     assert [action for _, action in visualizer.steps] == expected
     assert [obs["step"] for obs, _ in visualizer.steps] == [1, 2, 3, 4, 5]
+    assert visualizer.sent == expected  # what the follower's send_action returned
 
 
 def test_connects_and_disconnects_both():

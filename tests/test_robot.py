@@ -31,6 +31,7 @@ def test_real_without_safety_layer_is_refused():
         (("mujoco",), {}, '"sim" or "real"'),
         (("real",), {"viewer": True}, "only for the sim"),
         (("real",), {"scene": "so101.xml"}, "only for the sim"),
+        (("real",), {"joint_state": True}, "only for the sim"),
         (("sim",), {"safe": False, "workspace": Workspace(z_min=0.05)}, "needs safe=True"),
     ],
 )
@@ -87,6 +88,12 @@ def test_sim_scene(mujoco_follower):
     assert make_follower("sim").robot.scene == DEFAULT_SCENE
     assert make_follower("sim", scene="so101.xml").robot.scene == "so101.xml"
     assert make_follower("sim", safe=False, scene="so101.xml").scene == "so101.xml"
+
+
+@pytest.mark.sim
+def test_sim_joint_state(mujoco_follower):
+    assert not make_follower("sim").robot.joint_state
+    assert make_follower("sim", joint_state=True).robot.joint_state
 
 
 @pytest.mark.sim

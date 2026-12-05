@@ -42,8 +42,8 @@ class FakeLeader:
 
 
 class LastStep:
-    def log_step(self, obs, action):
-        self.obs, self.action = obs, action
+    def log_step(self, obs, action, sent=None, t=None):
+        self.obs, self.action, self.sent = obs, action, sent
 
 
 def test_leader_drives_the_sim(tmp_path):

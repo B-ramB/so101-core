@@ -18,6 +18,10 @@ FOLLOWER_TYPE = "so101_follower"
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 CAMERA_NAME = "wrist"
 GRIPPER = "gripper"
+# Observation keys beyond the lerobot-style "<joint>.pos" (radians), for followers that report them (the sim with
+# `MujocoFollower(joint_state=True)`): "<joint>.vel" in rad/s and "<joint>.effort" in N·m.
+VELOCITY_SUFFIX = ".vel"
+EFFORT_SUFFIX = ".effort"
 
 # Follower gripper joint limits in radians, the same in so101_new_calib.urdf and the generated MJCF.
 GRIPPER_LOWER = -0.174533
