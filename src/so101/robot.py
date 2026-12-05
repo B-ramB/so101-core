@@ -78,6 +78,7 @@ def make_follower(
     control_hz: int = 30,
     scene: str | None = None,
     workspace: "Workspace | None" = None,
+    joint_state: bool = False,
 ) -> "SafeFollower | MujocoFollower":
     """The follower to control, not connected yet: use it as a context manager (`with make_follower() as arm:`).
 
@@ -91,6 +92,8 @@ def make_follower(
     scene: sim only: the scene file in so101_config/mujoco/ (default scene_box.xml; "so101.xml" for the arm alone). A
         scene of your own goes in that folder next to the generated so101.xml, which it includes.
     workspace: narrow the workspace from safety.json for this task (`SafeFollower(workspace=...)`); never widens it.
+    joint_state: sim only: also report joint velocities (`"<joint>.vel"`, rad/s) and efforts (`"<joint>.effort"`, N·m)
+        in the observation, e.g. for the Rerun `Visualizer`. The real arm's driver only reads positions.
 
     Exits with a hint when "real" is asked for before `so101-setup` has run.
     """
@@ -102,6 +105,8 @@ def make_follower(
         raise ValueError("viewer=True is only for the sim.")
     if kind == "real" and scene is not None:
         raise ValueError("scene is only for the sim.")
+    if kind == "real" and joint_state:
+        raise ValueError("joint_state is only for the sim: the real arm's driver only reads positions.")
     if workspace is not None and not safe:
         raise ValueError("workspace is applied by SafeFollower; it needs safe=True.")
 
@@ -116,7 +121,7 @@ def make_follower(
                 '`uv add "so101-core[sim] @ ..."` or `uv sync --extra sim`.'
             ) from e
         scene_arg = {} if scene is None else {"scene": scene}  # None: MujocoFollower's default scene
-        robot = MujocoFollower(control_hz=control_hz, camera=camera, viewer=viewer, **scene_arg)
+        robot = MujocoFollower(control_hz=control_hz, camera=camera, viewer=viewer, joint_state=joint_state, **scene_arg)
     else:
         from so101.config import load_config
         from so101.hardware.devices import make_follower_device

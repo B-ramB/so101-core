@@ -12,6 +12,7 @@ Run with, in this repository:
     uv run --extra sim python examples/joint_control.py                  # sim, no viewer, 5 s
     uv run --extra sim python examples/joint_control.py --amplitude 2    # watch the safety layer clip
     uv run --extra sim mjpython examples/joint_control.py --viewer       # in the MuJoCo viewer (python on Linux)
+    uv run --extra sim python examples/joint_control.py --amplitude 2 --rerun   # requested, sent, measured in Rerun
     uv run python examples/joint_control.py --real                       # the real arm (after `uv run so101-setup`)
 
 In your own project, copy this file and drop the `--extra sim` (see docs/use-in-your-project.md). The sim needs the
@@ -22,6 +23,7 @@ import argparse
 import logging
 import math
 import time
+from pathlib import Path
 
 from so101 import make_follower
 
@@ -36,16 +38,50 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--period", type=float, default=2.0, help="sine period in s (default %(default)s)")
     parser.add_argument("--hz", type=int, default=30, help="control loop frequency (default %(default)s)")
     parser.add_argument("--viewer", action="store_true", help="show the sim in the MuJoCo viewer (macOS: mjpython)")
+    parser.add_argument("--rerun", action="store_true", help="plot requested, sent and measured per joint in Rerun")
+    parser.add_argument("--save", type=Path, help="write that Rerun recording to this .rrd file")
     args = parser.parse_args(argv)
     if args.real and args.viewer:
         parser.error("--viewer is only for the sim")
     # SafeFollower logs a warning (at most once per second) whenever it limits a command.
     logging.basicConfig(level=logging.WARNING, format="  %(message)s")
 
-    arm = make_follower("real" if args.real else "sim", viewer=args.viewer, control_hz=args.hz)
+    visualizer = None
+    if args.rerun or args.save:
+        from so101.paths import FOLLOWER_URDF
+        from so101.viz.rerun_arm import Visualizer
+
+        # Per joint: what this script asked for, what SafeFollower sent on, and what the arm measured.
+        visualizer = Visualizer(
+            show_urdf=FOLLOWER_URDF.exists(),
+            leader_model=False,
+            command_label="requested",
+            app_id="so101_joint_control",
+            spawn=args.rerun,
+            save=args.save,
+        )
+
+    # joint_state: the sim also reports joint velocities and efforts, for the plots.
+    arm = make_follower(
+        "real" if args.real else "sim",
+        viewer=args.viewer,
+        control_hz=args.hz,
+        joint_state=visualizer is not None and not args.real,
+    )
+    try:
+        run(arm, args, visualizer)
+    finally:
+        if visualizer is not None:
+            visualizer.close()
+        if args.save:
+            print(f"Saved {args.save}. Open it with: uv run rerun {args.save}")
+
+
+def run(arm, args: argparse.Namespace, visualizer=None) -> None:
     with arm:
         pose = arm.get_observation()
-        print("Current pose (rad):", ", ".join(f"{key.removesuffix('.pos')} {value:.3f}" for key, value in pose.items()))
+        positions = {key.removesuffix(".pos"): value for key, value in pose.items() if key.endswith(".pos")}
+        print("Current pose (rad):", ", ".join(f"{joint} {value:.3f}" for joint, value in positions.items()))
         centre = pose[JOINT]
 
         steps = round(args.seconds * args.hz)
@@ -55,7 +91,9 @@ def main(argv: list[str] | None = None) -> None:
         for step in range(steps):
             start = time.perf_counter()
             target = centre + args.amplitude * math.sin(2 * math.pi * step / (args.period * args.hz))
-            arm.send_action({JOINT: target})
+            forwarded = arm.send_action({JOINT: target})
+            if visualizer is not None:
+                visualizer.log_step(arm.get_observation(), {JOINT: target}, forwarded)
             if arm.last_clipped:
                 limited += 1
                 for key, (requested, sent) in arm.last_clipped.items():

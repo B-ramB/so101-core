@@ -55,8 +55,8 @@ def run_teleop_loop(
     before its torque goes off (`SafeFollower.disconnect`), and the error is raised after that.
 
     `robot` is any `Follower` (`RealFollower` or `MujocoFollower`) and `teleop` any `Leader` (`RealLeader`); actions
-    and observations are joint positions in model radians. `visualizer.log_step(obs, action)` is called after every step.
-    Returns the number of steps run.
+    and observations are joint positions in model radians. `visualizer.log_step(obs, action, sent)` is called after every
+    step, with `sent` what the follower actually sent (after `SafeFollower`). Returns the number of steps run.
     """
     steps = 0
     try:
@@ -66,10 +66,10 @@ def run_teleop_loop(
         while max_steps is None or steps < max_steps:
             loop_start = time.perf_counter()
             action = teleop.get_action()
-            robot.send_action(action)
+            sent = robot.send_action(action)
             obs = robot.get_observation()
             if visualizer:
-                visualizer.log_step(obs, action)
+                visualizer.log_step(obs, action, sent)
             steps += 1
 
             dt = time.perf_counter() - loop_start
@@ -102,7 +102,8 @@ def make_sim_follower(control_hz: int, use_camera: bool, scene: str) -> tuple[Fo
         from so101.sim.follower import MujocoFollower
     except ImportError:
         sys.exit("MuJoCo is not installed. Run with the sim extra: `uv run --extra sim so101-teleop --sim`.")
-    robot = MujocoFollower(control_hz=control_hz, camera=use_camera, viewer=True, scene=scene)
+    # joint_state: the joint velocities and efforts, for the Rerun plots (the real follower doesn't report them).
+    robot = MujocoFollower(control_hz=control_hz, camera=use_camera, viewer=True, scene=scene, joint_state=True)
     return robot, robot.camera_size if use_camera else None
 
 
@@ -143,7 +144,11 @@ def main() -> None:
         print("Rerun visualization is off (--no-rerun).")
 
     print("Connecting to the leader arm and the sim..." if args.sim else "Connecting to the arms...")
-    run_teleop_loop(robot, teleop, args.hz, visualizer)
+    try:
+        run_teleop_loop(robot, teleop, args.hz, visualizer)
+    finally:
+        if visualizer is not None:
+            visualizer.close()
 
 
 if __name__ == "__main__":

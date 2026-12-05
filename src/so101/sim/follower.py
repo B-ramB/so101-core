@@ -8,6 +8,9 @@ control loop written against one runs against the other. The joint values are **
     with MujocoFollower(viewer=True) as robot:
         robot.send_action({"wrist_flex.pos": 0.5})   # only wrist_flex changes; steps the physics for 1/control_hz s
         robot.get_observation()                       # {"shoulder_pan.pos": 0.0, ..., "gripper.pos": 0.0}
+
+`MujocoFollower(joint_state=True)` also reports what the real arm's lerobot driver does not read: each joint's velocity
+(`"<joint>.vel"`, rad/s) and its actuator's effort (`"<joint>.effort"`, N·m), e.g. for the Rerun `Visualizer`.
 """
 
 from pathlib import Path
@@ -16,7 +19,7 @@ from typing import Self
 import mujoco
 import numpy as np
 
-from so101.conventions import CAMERA_NAME, JOINTS
+from so101.conventions import CAMERA_NAME, EFFORT_SUFFIX, JOINTS, VELOCITY_SUFFIX
 from so101.paths import FOLLOWER_URDF, MUJOCO_DIR
 from so101.sim.model import DEFAULT_SCENE, WRIST_CAMERA, home, load_model, wrist_camera_pose
 
@@ -32,6 +35,8 @@ class MujocoFollower:
         Its pose comes from so101_config/visualization.json -> wrist_camera, the same as in the Rerun view.
     viewer: open the passive MuJoCo viewer and sync it after every step.
     scene: scene file in `dest` (so101_config/mujoco by default).
+    joint_state: also report each joint's velocity (`"<joint>.vel"`, rad/s) and actuator effort (`"<joint>.effort"`,
+        N·m: the position actuator's torque, within ±`so101.sim.model.ACTUATOR_FORCE`) in the observation.
     """
 
     name = "mujoco_so101_follower"
@@ -45,6 +50,7 @@ class MujocoFollower:
         camera_size: tuple[int, int] = (640, 480),
         urdf: Path = FOLLOWER_URDF,
         dest: Path = MUJOCO_DIR,
+        joint_state: bool = False,
     ):
         self.control_hz = control_hz
         self.camera = camera
@@ -53,16 +59,21 @@ class MujocoFollower:
         self.camera_size = camera_size
         self.urdf = urdf
         self.dest = dest
+        self.joint_state = joint_state
         self.model: mujoco.MjModel | None = None
         self.data: mujoco.MjData | None = None
         self._renderer: mujoco.Renderer | None = None
         self._viewer = None
         self._actuators: dict[str, int] = {}  # joint -> actuator id
         self._qpos: dict[str, int] = {}  # joint -> qpos address
+        self._dof: dict[str, int] = {}  # joint -> dof (qvel) address
 
     @property
     def observation_features(self) -> dict[str, type | tuple]:
         features: dict[str, type | tuple] = dict(self.action_features)
+        if self.joint_state:
+            features |= {f"{joint}{VELOCITY_SUFFIX}": float for joint in JOINTS}
+            features |= {f"{joint}{EFFORT_SUFFIX}": float for joint in JOINTS}
         if self.camera:
             width, height = self.camera_size
             features[CAMERA_NAME] = (height, width, 3)
@@ -84,6 +95,7 @@ class MujocoFollower:
         self.model, self.data = model, mujoco.MjData(model)
         self._actuators = {joint: model.actuator(joint).id for joint in JOINTS}
         self._qpos = {joint: int(model.joint(joint).qposadr[0]) for joint in JOINTS}
+        self._dof = {joint: int(model.joint(joint).dofadr[0]) for joint in JOINTS}
         home(self.model, self.data)
         if self.camera:
             width, height = self.camera_size
@@ -104,9 +116,14 @@ class MujocoFollower:
         self.model = self.data = None
 
     def get_observation(self) -> dict:
-        """Joint positions in radians (`"<joint>.pos"`), plus the `"wrist"` image when the camera is on."""
+        """Joint positions in radians (`"<joint>.pos"`), plus velocities and efforts with `joint_state`, plus the
+        `"wrist"` image when the camera is on."""
         self._check_connected()
         obs: dict = {f"{joint}{SUFFIX}": float(self.data.qpos[adr]) for joint, adr in self._qpos.items()}
+        if self.joint_state:
+            obs |= {f"{joint}{VELOCITY_SUFFIX}": float(self.data.qvel[adr]) for joint, adr in self._dof.items()}
+            forces = self.data.actuator_force
+            obs |= {f"{joint}{EFFORT_SUFFIX}": float(forces[act]) for joint, act in self._actuators.items()}
         if self._renderer is not None:
             self._renderer.update_scene(self.data, camera=WRIST_CAMERA)
             obs[CAMERA_NAME] = self._renderer.render()

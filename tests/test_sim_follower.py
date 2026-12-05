@@ -14,7 +14,7 @@ from so101.robot import Follower
 
 mujoco = pytest.importorskip("mujoco")
 from so101.sim.follower import MujocoFollower
-from so101.sim.model import HOME_QPOS, ensure_model
+from so101.sim.model import ACTUATOR_FORCE, HOME_QPOS, ensure_model
 
 pytestmark = pytest.mark.sim
 
@@ -88,6 +88,22 @@ def test_wrist_flex_step_settles(make_robot):
     robot.send_action({"wrist_flex.pos": math.radians(20)})
     hold(robot, {}, 1.0 - 1 / CONTROL_HZ)
     assert robot.get_observation()["wrist_flex.pos"] == pytest.approx(math.radians(20), abs=math.radians(2))
+
+
+def test_joint_state_reports_velocity_and_effort(make_robot):
+    assert not any(key.endswith((".vel", ".effort")) for key in make_robot().get_observation())
+
+    robot = make_robot(joint_state=True)
+    extra = {f"{joint}.vel" for joint in JOINTS} | {f"{joint}.effort" for joint in JOINTS}
+    assert extra <= robot.observation_features.keys()
+    robot.send_action({"wrist_flex.pos": 1.0})  # a far target: the actuator pushes at its limit
+    obs = robot.get_observation()
+    assert obs.keys() == robot.observation_features.keys()
+    dof = robot.model.joint("wrist_flex").dofadr[0]
+    assert obs["wrist_flex.vel"] == robot.data.qvel[dof] > 0.5
+    assert obs["wrist_flex.effort"] == pytest.approx(ACTUATOR_FORCE)
+    hold(robot, {"wrist_flex.pos": 1.0}, 1.0)
+    assert abs(robot.get_observation()["wrist_flex.vel"]) < 0.01  # settled
 
 
 def test_partial_action_changes_only_the_given_joints(make_robot):

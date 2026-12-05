@@ -99,7 +99,8 @@ with MujocoFollower(viewer=True) as robot:
 | Out of range | targets are clipped to the joint range; the returned action shows the clipped value |
 | `reset()` | the home pose (every joint 0 rad), and the box back in place |
 
-Options: `MujocoFollower(control_hz=30, camera=False, viewer=False, scene="scene_box.xml", camera_size=(640, 480))`.
+Options: `MujocoFollower(control_hz=30, camera=False, viewer=False, scene="scene_box.xml", camera_size=(640, 480),
+joint_state=False)`.
 
 - `send_action` does not wait in real time; as with the real arm, your loop does the pacing. Without `sleep` the sim
   runs as fast as it can, which is what you want for tests or RL.
@@ -107,6 +108,10 @@ Options: `MujocoFollower(control_hz=30, camera=False, viewer=False, scene="scene
 - `camera=True` renders the wrist camera (`wrist_cam` in the model) into `obs["wrist"]`, an H×W×3 `uint8` image. Its
   pose is `wrist_camera` from `so101_config/visualization.json`, the same one the Rerun view draws, so tune it there.
   Headless (no display), set `MUJOCO_GL=egl`.
+- `joint_state=True` also puts each joint's velocity (`"<joint>.vel"`, rad/s) and its actuator's effort
+  (`"<joint>.effort"`, N·m, within ±2.94) in the observation: what the real arm's driver doesn't read. The Rerun
+  `Visualizer` plots them next to the commanded and measured positions ([visualization.md](visualization.md#joint-plots-what-goes-in-and-what-comes-out)).
+  `make_follower("sim", joint_state=True)` passes it on.
 
 `MujocoFollower` and the real arm's `RealFollower` both implement `so101.robot.Follower`: the same methods, keys and
 units. `RealFollower` wraps lerobot's follower and converts to and from degrees at the hardware edge.
