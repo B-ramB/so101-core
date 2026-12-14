@@ -1,0 +1,16 @@
+{
+    "_help": {
+        "urdf": "The URDF next to this file that the joint origins are read from (with yourdfpy). It is a copy of the follower URDF that `so101-fetch-urdfs` downloads, without meshes. When the upstream URDF changes, copy the new one over it and run `uv run pytest -m sim`: tests/test_sim_kinematics.py checks it against the MuJoCo model built from the fetched URDF.",
+        "points": "The arm points the safety workspace check uses (so101.kinematics.ArmPoints), in metres. `offset` is in the frame of `link` (a link of the URDF); `radius` is the clearance sphere around the point that must stay inside the workspace.",
+        "radius": "The elbow and wrist points sit on the joint axes; the servo housings around them (about 45 x 35 x 25 mm) stick out by up to 3 cm. That radius is an estimate, not a measurement. The gripper frame and the jaw tips are already the outermost points, so their radius is 0.",
+        "jaw tips": "The URDF has no frame at the jaw tips, so these offsets were measured from the jaw meshes: the mesh vertex lowest along the gripper, in that link's frame, rounded to 0.1 mm. tests/test_sim_kinematics.py checks each is a mesh vertex to within 1 mm."
+    },
+    "urdf": "so101.urdf",
+    "points": {
+        "elbow": {"link": "lower_arm_link", "offset": [0.0, 0.0, 0.0], "radius": 0.03},
+        "wrist": {"link": "wrist_link", "offset": [0.0, 0.0, 0.0], "radius": 0.03},
+        "gripper_frame": {"link": "gripper_frame_link", "offset": [0.0, 0.0, 0.0], "radius": 0.0},
+        "fixed_jaw_tip": {"link": "gripper_link", "offset": [-0.0089, -0.0002, -0.1044], "radius": 0.0},
+        "moving_jaw_tip": {"link": "moving_jaw_so101_v1_link", "offset": [-0.0114, -0.0820, 0.0189], "radius": 0.0}
+    }
+}

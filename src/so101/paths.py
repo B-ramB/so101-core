@@ -50,6 +50,8 @@ SAFETY_CONFIG_PATH = SO101_HOME / "safety.json"
 PACKAGE_DIR = Path(__file__).resolve().parent
 VIS_DEFAULTS_PATH = PACKAGE_DIR / "defaults" / "visualization.json"
 SAFETY_DEFAULTS_PATH = PACKAGE_DIR / "defaults" / "safety.json"
+# The arm points for the safety check; it names the URDF next to it (a copy of the follower URDF, no meshes)
+KINEMATICS_DEFAULTS_PATH = PACKAGE_DIR / "defaults" / "kinematics.json"
 
 # Downloaded by `so101-fetch-urdfs`
 URDF_DIR = SO101_HOME / "urdf"

@@ -17,8 +17,8 @@ the torque off, so the real arm doesn't drop.
 The limits come from so101_config/safety.json, created from the package defaults (so101/defaults/safety.json) on
 first use. See docs/safety.md for what this does and does not protect against.
 
-Plain Python and numpy (the workspace check uses `so101.kinematics`): no lerobot or mujoco import, so all of it is
-unit-testable without hardware.
+Plain Python and numpy (the workspace check uses `so101.kinematics`, which reads the packaged URDF with yourdfpy): no
+lerobot or mujoco import and no downloaded file, so all of it is unit-testable without hardware.
 """
 
 import json
