@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from so101.config import load_config, save_config
-from so101.paths import CALIBRATION_DIR, CONFIG_PATH
+from so101.utils.paths import CALIBRATION_DIR, CONFIG_PATH
 
 
 @pytest.fixture

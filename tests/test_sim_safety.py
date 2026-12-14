@@ -14,8 +14,8 @@ import pytest
 
 from so101.conventions import JOINTS
 from so101.kinematics import POINTS, ArmPoints
-from so101.paths import CONFIG_DIR_NAME, find_project_root
 from so101.safety import SafeFollower, SafetyLimits, UnsafeActionError, Workspace
+from so101.utils.paths import CONFIG_DIR_NAME, find_project_root
 
 pytest.importorskip("mujoco")
 from so101.sim.follower import MujocoFollower

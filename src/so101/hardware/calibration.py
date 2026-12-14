@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 
 from so101.conventions import FOLLOWER_TYPE, LEADER_TYPE
-from so101.paths import CALIBRATION_DIR, pretty
-from so101.prompts import ask_choice, ask_yes_no, header
+from so101.utils.paths import CALIBRATION_DIR, pretty
+from so101.utils.prompts import ask_choice, ask_yes_no, header
 
 
 def list_calibration_files(prefix: str) -> list[Path]:

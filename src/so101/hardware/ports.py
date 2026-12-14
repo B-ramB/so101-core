@@ -8,7 +8,7 @@ import time
 
 from lerobot.scripts.lerobot_find_port import find_available_ports
 
-from so101.prompts import header
+from so101.utils.prompts import header
 
 
 def serial_ports() -> set[str]:

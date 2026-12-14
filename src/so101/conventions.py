@@ -6,6 +6,11 @@ units only exist at the edge with the real arm. `JointPositions` holds radians a
 
 The real arm maps to the model as `model = sign * real + offset` (in lerobot units, before the unit conversion), with
 the per-joint offset / invert from visualization.json -> joints. See docs/units-and-joints.md.
+
+Rotations use `scipy.spatial.transform.Rotation`. An `rpy` (URDF, visualization.json `rpy_deg`) is roll about X, then
+pitch about Y, then yaw about Z, all about fixed axes: `Rotation.from_euler("xyz", rpy)`. Quaternions are xyzw
+(scipy, Rerun), except at the MuJoCo edge, which takes wxyz (`as_quat(scalar_first=True)`). A Rerun camera looks along
+its +Z with +Y down; a MuJoCo camera looks along -Z with +Y up.
 """
 
 import math

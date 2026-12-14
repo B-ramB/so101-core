@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-from so101.paths import CALIBRATION_DIR, CONFIG_PATH, ensure_home, pretty
+from so101.utils.paths import CALIBRATION_DIR, CONFIG_PATH, ensure_home, pretty
 
 
 def load_config(roles: tuple[str, ...] = ("leader", "follower")) -> dict:

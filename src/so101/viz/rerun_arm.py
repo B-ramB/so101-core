@@ -18,9 +18,8 @@ from so101.conventions import (
     VELOCITY_SUFFIX,
     rescale_gripper,
 )
-from so101.math3d import quat_multiply, rpy_to_quat_xyzw
-from so101.paths import FOLLOWER_URDF, LEADER_URDF
-from so101.viz.config import VisualizationConfig
+from so101.utils.paths import FOLLOWER_URDF, LEADER_URDF
+from so101.viz.config import VisualizationConfig, wrist_camera_rotation
 
 POSITION_SUFFIX = ".pos"
 TIME = "time"  # the timeline of `Visualizer`, in seconds
@@ -83,14 +82,12 @@ def log_wrist_camera(cam: dict, width: int, height: int, recording: rr.Recording
     """Log the camera pose + pinhole on the follower. Static, so a re-log replaces the previous pose."""
     parent = f"follower/{cam['parent_link']}"
     frame = "follower/wrist_camera"
-    mount = rpy_to_quat_xyzw(*(math.radians(a) for a in cam["rpy_deg"]))
-    view_roll = rpy_to_quat_xyzw(0.0, 0.0, math.radians(cam["roll_about_view_axis_deg"]))  # about camera +Z
     focal = (height / 2) / math.tan(math.radians(cam["fov_y_deg"]) / 2)
     rr.log(
         "follower/wrist_camera",
         rr.Transform3D(
             translation=cam["xyz_m"],
-            quaternion=quat_multiply(mount, view_roll),
+            quaternion=wrist_camera_rotation(cam).as_quat().tolist(),
             parent_frame=parent,
             child_frame=frame,
         ),

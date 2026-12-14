@@ -20,8 +20,8 @@ import mujoco
 import numpy as np
 
 from so101.conventions import CAMERA_NAME, EFFORT_SUFFIX, JOINTS, VELOCITY_SUFFIX
-from so101.paths import FOLLOWER_URDF, MUJOCO_DIR
 from so101.sim.model import DEFAULT_SCENE, WRIST_CAMERA, home, load_model, wrist_camera_pose
+from so101.utils.paths import FOLLOWER_URDF, MUJOCO_DIR
 
 SUFFIX = ".pos"
 

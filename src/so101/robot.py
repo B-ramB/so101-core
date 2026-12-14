@@ -125,7 +125,7 @@ def make_follower(
     else:
         from so101.config import load_config
         from so101.hardware.devices import make_follower_device
-        from so101.paths import VIS_CONFIG_PATH
+        from so101.utils.paths import VIS_CONFIG_PATH
         from so101.viz.config import VisualizationConfig
 
         config = load_config(roles=("follower",))

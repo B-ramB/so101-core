@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> None:
 
     visualizer = None
     if args.rerun or args.save:
-        from so101.paths import FOLLOWER_URDF
+        from so101.utils.paths import FOLLOWER_URDF
         from so101.viz.rerun_arm import Visualizer
 
         # Per joint: what this script asked for, what SafeFollower sent on, and what the arm measured.

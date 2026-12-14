@@ -8,8 +8,8 @@ import pytest
 
 from so101.conventions import JOINTS
 from so101.kinematics import POINTS, ArmPoints
-from so101.paths import CONFIG_DIR_NAME, find_project_root
 from so101.safety import SafetyLimits
+from so101.utils.paths import CONFIG_DIR_NAME, find_project_root
 
 mujoco = pytest.importorskip("mujoco")
 from so101.sim.model import ROBOT_XML, ensure_model, load_model

@@ -1,11 +1,11 @@
-"""so101.paths: finding the project root, creating the config folder, and printing paths."""
+"""so101.utils.paths: finding the project root, creating the config folder, and printing paths."""
 
 from pathlib import Path
 
 import pytest
 
-from so101 import paths
-from so101.paths import GITIGNORE, ensure_home, find_project_root, pretty
+from so101.utils import paths
+from so101.utils.paths import GITIGNORE, ensure_home, find_project_root, pretty
 
 
 @pytest.mark.parametrize("marker", ["pyproject.toml", ".git"])

@@ -34,7 +34,8 @@ from so101.conventions import FOLLOWER_TYPE, LEADER_TYPE
 from so101.hardware.calibration import run_calibration, select_existing_calibration
 from so101.hardware.rest_pose import setup_rest_pose
 from so101.hardware.usb_config import setup_usb, usb_config_path
-from so101.paths import (
+from so101.urdf import fetch_urdfs, urdfs_present
+from so101.utils.paths import (
     CALIBRATION_DIR,
     CONFIG_PATH,
     SAFETY_CONFIG_PATH,
@@ -44,8 +45,7 @@ from so101.paths import (
     ensure_home,
     pretty,
 )
-from so101.prompts import ask_yes_no, header
-from so101.urdf import fetch_urdfs, urdfs_present
+from so101.utils.prompts import ask_yes_no, header
 from so101.viz.config import ensure_user_config
 
 

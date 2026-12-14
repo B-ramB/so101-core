@@ -10,8 +10,10 @@ import shutil
 import time
 from pathlib import Path
 
+from scipy.spatial.transform import Rotation
+
 from so101.conventions import GRIPPER_LOWER, GRIPPER_UPPER, JointCalibration
-from so101.paths import SO101_HOME, VIS_CONFIG_PATH, VIS_DEFAULTS_PATH, ensure_home, pretty
+from so101.utils.paths import SO101_HOME, VIS_CONFIG_PATH, VIS_DEFAULTS_PATH, ensure_home, pretty
 
 
 def merge_defaults(defaults: dict, user: dict) -> dict:
@@ -23,6 +25,15 @@ def merge_defaults(defaults: dict, user: dict) -> dict:
         else:
             merged[key] = value
     return merged
+
+
+def wrist_camera_rotation(cam: dict) -> Rotation:
+    """visualization.json -> wrist_camera, as a rotation relative to `cam["parent_link"]`.
+
+    The mount rpy (fixed axes, as in a URDF), then the roll about the camera's viewing axis (its +Z).
+    """
+    mount = Rotation.from_euler("xyz", cam["rpy_deg"], degrees=True)
+    return mount * Rotation.from_euler("z", cam["roll_about_view_axis_deg"], degrees=True)
 
 
 def ensure_user_config(path: Path = VIS_CONFIG_PATH, defaults_path: Path = VIS_DEFAULTS_PATH) -> bool:

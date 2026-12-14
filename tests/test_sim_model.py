@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from so101.conventions import GRIPPER_LOWER, GRIPPER_UPPER, JOINTS
-from so101.paths import CONFIG_DIR_NAME, find_project_root
+from so101.utils.paths import CONFIG_DIR_NAME, find_project_root
 
 mujoco = pytest.importorskip("mujoco")
 from so101.sim.model import HOME_QPOS, ROBOT_XML, ensure_model, home, load_model

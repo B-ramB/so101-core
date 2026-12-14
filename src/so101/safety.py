@@ -33,7 +33,7 @@ from typing import Any, Self
 
 from so101.conventions import JOINTS
 from so101.kinematics import POINTS, ArmPoints
-from so101.paths import SAFETY_CONFIG_PATH, SAFETY_DEFAULTS_PATH, pretty
+from so101.utils.paths import SAFETY_CONFIG_PATH, SAFETY_DEFAULTS_PATH, pretty
 from so101.viz.config import ensure_user_config, merge_defaults
 
 SUFFIX = ".pos"

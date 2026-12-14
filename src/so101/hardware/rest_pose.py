@@ -12,9 +12,9 @@ from pathlib import Path
 
 from so101.conventions import JOINTS
 from so101.kinematics import ArmPoints
-from so101.paths import SAFETY_CONFIG_PATH, VIS_CONFIG_PATH, pretty
-from so101.prompts import header
 from so101.safety import SafetyLimits, save_rest_pose
+from so101.utils.paths import SAFETY_CONFIG_PATH, VIS_CONFIG_PATH, pretty
+from so101.utils.prompts import header
 
 SUFFIX = ".pos"
 
