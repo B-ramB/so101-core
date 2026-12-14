@@ -96,8 +96,10 @@ Each bound is optional (`null` = no limit). `r` is the horizontal distance from 
 `r_max` is a maximum reach and `r_min` keeps the arm away from its own base column. The default only sets
 `z_min = 0.01`: 1 cm above the table.
 
-**Which points are checked.** `so101.kinematics.ArmPoints` computes them from the joint targets with plain-Python
-forward kinematics (the URDF's joint origins, no mujoco, so it runs with the real arm too):
+**Which points are checked.** `so101.kinematics.ArmPoints` computes them from the joint targets with numpy forward
+kinematics, no mujoco, so it runs with the real arm too. The joint origins come from a copy of the follower URDF
+shipped in the package (`so101/defaults/so101.urdf`, read with yourdfpy), so no `so101-fetch-urdfs` is
+needed. The points, their offsets and clearance radii are in `so101/defaults/kinematics.json`:
 
 | Point | Where | Clearance radius |
 |---|---|---|

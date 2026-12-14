@@ -1,4 +1,4 @@
-"""Forward kinematics of the SO-101 follower for the safety checks: plain Python + numpy, no mujoco.
+"""Forward kinematics of the SO-101 follower for the safety checks: numpy + yourdfpy, no mujoco.
 
 `ArmPoints().positions(q)` returns, in the base frame (base_link at the origin, x forward, z up, metres), a few points
 of the arm that can hit the table: the elbow and wrist joints, the gripper frame and the two jaw tips. `q` is in model
@@ -7,51 +7,29 @@ radians, keyed by joint name or `"<joint>.pos"`, so an observation or an action 
 Each point has a clearance `radius`: the elbow and wrist points sit on the joint axes, and the servo housings around
 them stick out by about that much. `so101.safety.Workspace` keeps every point's sphere inside the workspace.
 
-The joint origins are copied from the follower URDF `so101_new_calib.urdf` (the same file the MuJoCo model is generated
-from), so the safety layer needs no downloaded file. The jaw tips were measured from its meshes (`gripper_link` and
-`moving_jaw_so101_v1_link`). tests/test_sim_kinematics.py checks all of it against the MuJoCo model.
+Where the numbers come from (so101/defaults/, shipped with the package, so the safety layer needs no downloaded file):
+- the joint origins: `so101.urdf`, a copy of the fetched follower URDF `so101_new_calib.urdf` (the same file the
+  MuJoCo model is generated from) without meshes, parsed with yourdfpy;
+- the points, their links, offsets and radii: `kinematics.json` (its `_help` says how each was established).
+tests/test_sim_kinematics.py checks all of it against the MuJoCo model built from the fetched URDF and its meshes.
 """
 
+import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
+import yourdfpy
 
 from so101.conventions import JOINTS
+from so101.paths import KINEMATICS_DEFAULTS_PATH
 
 SUFFIX = ".pos"
-
-
-def _origin(xyz: tuple[float, float, float], rpy: tuple[float, float, float]) -> np.ndarray:
-    """A URDF <origin> as a 4x4 transform: translation xyz, rotation Rz(yaw) @ Ry(pitch) @ Rx(roll)."""
-    roll, pitch, yaw = rpy
-    cr, sr = math.cos(roll), math.sin(roll)
-    cp, sp = math.cos(pitch), math.sin(pitch)
-    cy, sy = math.cos(yaw), math.sin(yaw)
-    transform = np.eye(4)
-    transform[:3, :3] = [
-        [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
-        [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
-        [-sp, cp * sr, cp * cr],
-    ]
-    transform[:3, 3] = xyz
-    return transform
-
-
-# so101_new_calib.urdf: every joint is revolute about its own z axis. (joint, parent link, child link, origin)
-_CHAIN = [
-    ("shoulder_pan", "base_link", "shoulder_link", _origin((0.0388353, 0.0, 0.0624), (3.14159, 0.0, -3.14159))),
-    ("shoulder_lift", "shoulder_link", "upper_arm_link",
-     _origin((-0.0303992, -0.0182778, -0.0542), (-1.5708, -1.5708, 0.0))),
-    ("elbow_flex", "upper_arm_link", "lower_arm_link", _origin((-0.11257, -0.028, 0.0), (0.0, 0.0, 1.5708))),
-    ("wrist_flex", "lower_arm_link", "wrist_link", _origin((-0.1349, 0.0052, 0.0), (0.0, 0.0, -1.5708))),
-    ("wrist_roll", "wrist_link", "gripper_link", _origin((0.0, -0.0611, 0.0181), (1.5708, 0.0486795, 3.14159))),
-    ("gripper", "gripper_link", "moving_jaw_so101_v1_link",
-     _origin((0.0202, 0.0188, -0.0234), (1.5708, -5.24284e-08, 0.0))),
-]
-# The fixed joint gripper_frame_joint: the URDF's gripper-tip frame on gripper_link.
-_GRIPPER_FRAME = _origin((-0.0079, -0.000218121, -0.0981274), (0.0, 3.14159, 0.0))
+BASE_LINK = "base_link"
+# The fixed joint that places the URDF's gripper-tip frame (gripper_frame_link) on gripper_link.
+GRIPPER_FRAME_JOINT = "gripper_frame_joint"
 
 
 @dataclass(frozen=True)
@@ -63,15 +41,67 @@ class ArmPoint:
     radius: float
 
 
-# The points the workspace check uses. The housings around the elbow and wrist axes are servos (about 45 x 35 x 25 mm);
-# 3 cm covers them. The jaw tips are the lowest points of the jaw meshes along the gripper.
-POINTS = {
-    "elbow": ArmPoint("lower_arm_link", (0.0, 0.0, 0.0), 0.03),
-    "wrist": ArmPoint("wrist_link", (0.0, 0.0, 0.0), 0.03),
-    "gripper_frame": ArmPoint("gripper_frame_link", (0.0, 0.0, 0.0), 0.0),
-    "fixed_jaw_tip": ArmPoint("gripper_link", (-0.0089, -0.0002, -0.1044), 0.0),
-    "moving_jaw_tip": ArmPoint("moving_jaw_so101_v1_link", (-0.0114, -0.0820, 0.0189), 0.0),
-}
+@dataclass(frozen=True)
+class Arm:
+    """The kinematic chain and the checked points, as `load_arm` reads them.
+
+    `chain` lists (joint, parent link, child link, origin) from the base out, in `JOINTS` order, followed by the fixed
+    gripper-frame joint (joint None). `origin` is the URDF <origin> as a 4x4 transform; every movable joint turns about
+    its own z axis.
+    """
+
+    chain: tuple[tuple[str | None, str, str, np.ndarray], ...]
+    points: dict[str, ArmPoint]
+
+
+def load_arm(path: Path = KINEMATICS_DEFAULTS_PATH) -> Arm:
+    """Read `kinematics.json` at `path` and the URDF it names (relative to it). ValueError when either does not fit."""
+    data = json.loads(path.read_text())
+    urdf = yourdfpy.URDF.load(
+        path.parent / data["urdf"],
+        build_scene_graph=False,
+        build_collision_scene_graph=False,
+        load_meshes=False,
+        load_collision_meshes=False,
+    )
+    joints = {joint.name: joint for joint in urdf.robot.joints}
+    links = {BASE_LINK}
+    chain = []
+    for name in (*JOINTS, GRIPPER_FRAME_JOINT):
+        joint = joints.get(name)
+        if joint is None:
+            raise ValueError(f"{data['urdf']}: no joint {name!r}")
+        expected = "fixed" if name == GRIPPER_FRAME_JOINT else "revolute"
+        if joint.type != expected:
+            raise ValueError(f"{data['urdf']}: joint {name!r} is {joint.type}, expected {expected}")
+        axis = np.array([1.0, 0.0, 0.0]) if joint.axis is None else np.asarray(joint.axis, dtype=float)
+        if expected == "revolute" and not np.allclose(axis, (0.0, 0.0, 1.0)):
+            raise ValueError(f"{data['urdf']}: joint {name!r} turns about {axis.tolist()}, expected its z axis")
+        if joint.parent not in links:
+            raise ValueError(
+                f"{data['urdf']}: joint {name!r} hangs from {joint.parent!r}, not from the chain before it"
+            )
+        origin = np.eye(4) if joint.origin is None else np.asarray(joint.origin, dtype=float)
+        chain.append((None if name == GRIPPER_FRAME_JOINT else name, joint.parent, joint.child, origin))
+        links.add(joint.child)
+
+    points = {}
+    for name, point in data["points"].items():
+        if point["link"] not in links:
+            raise ValueError(f"{path.name}: point {name!r} is on {point['link']!r}, not a link of the chain")
+        offset = tuple(float(value) for value in point["offset"])
+        radius = float(point["radius"])
+        if len(offset) != 3 or not all(math.isfinite(value) for value in offset):
+            raise ValueError(f"{path.name}: point {name!r}: offset must be three finite numbers, got {point['offset']}")
+        if not (math.isfinite(radius) and radius >= 0):
+            raise ValueError(f"{path.name}: point {name!r}: radius must be >= 0, got {point['radius']}")
+        points[name] = ArmPoint(point["link"], offset, radius)
+    return Arm(tuple(chain), points)
+
+
+DEFAULT_ARM = load_arm()
+# The points the workspace check uses (kinematics.json).
+POINTS = DEFAULT_ARM.points
 
 
 def _rot_z(angle: float) -> np.ndarray:
@@ -92,25 +122,27 @@ def joint_value(q: Mapping[str, float], joint: str) -> float:
 
 
 class ArmPoints:
-    """The base-frame positions of `POINTS` for given joint positions (model radians)."""
+    """The base-frame positions of the arm's points for given joint positions (model radians).
 
-    points = POINTS
+    arm: the chain and points; defaults to the packaged ones (`DEFAULT_ARM`, whose points are `POINTS`).
+    """
+
+    def __init__(self, arm: Arm = DEFAULT_ARM):
+        self.arm = arm
+        self.points = arm.points
 
     def link_frames(self, q: Mapping[str, float]) -> dict[str, np.ndarray]:
         """4x4 base-frame transform of every link, for the joint positions `q` (every joint in `JOINTS`)."""
-        frames = {"base_link": np.eye(4)}
-        for joint, parent, child, origin in _CHAIN:
-            frames[child] = frames[parent] @ origin @ _rot_z(joint_value(q, joint))
-        frames["gripper_frame_link"] = frames["gripper_link"] @ _GRIPPER_FRAME
+        frames = {BASE_LINK: np.eye(4)}
+        for joint, parent, child, origin in self.arm.chain:
+            frame = frames[parent] @ origin
+            frames[child] = frame if joint is None else frame @ _rot_z(joint_value(q, joint))
         return frames
 
     def positions(self, q: Mapping[str, float]) -> dict[str, np.ndarray]:
-        """Base-frame position (x, y, z) of every point in `POINTS`, in metres."""
+        """Base-frame position (x, y, z) of every point in `points`, in metres."""
         frames = self.link_frames(q)
         return {
             name: frames[point.link][:3, :3] @ np.asarray(point.offset) + frames[point.link][:3, 3]
             for name, point in self.points.items()
         }
-
-
-assert [joint for joint, *_ in _CHAIN] == JOINTS, "the chain must cover every joint, in order"

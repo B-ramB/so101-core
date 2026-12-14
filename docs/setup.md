@@ -79,6 +79,10 @@ Syncs the SO-101 URDFs and meshes from the lerobot Hugging Face bucket into `so1
 are downloaded). Use `--bucket hf://buckets/<namespace>/<bucket>/<prefix>` or the `URDF_BUCKET` environment variable
 for another source.
 
+The safety checks don't use these files: they read their own copy of the follower URDF (no meshes), shipped in the
+package as `so101/defaults/so101.urdf`. When the fetched follower URDF changes, copy it over that file and
+run `uv run pytest -m sim`, which checks the copy against the MuJoCo model built from the fetched URDF.
+
 ## Teleoperate: `so101-teleop`
 
 ```bash
