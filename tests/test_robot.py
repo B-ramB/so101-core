@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 from so101 import make_follower
-from so101.paths import CONFIG_DIR_NAME, find_project_root
 from so101.safety import SafeFollower, Workspace
+from so101.utils.paths import CONFIG_DIR_NAME, find_project_root
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "joint_control.py"
 URDF_DIR = find_project_root() / CONFIG_DIR_NAME / "urdf"

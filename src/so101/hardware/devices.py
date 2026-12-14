@@ -9,7 +9,7 @@ from pathlib import Path
 
 from so101.conventions import CAMERA_NAME, JointCalibration
 from so101.hardware.adapters import RealFollower, RealLeader
-from so101.paths import CALIBRATION_DIR
+from so101.utils.paths import CALIBRATION_DIR
 
 
 def make_leader_device(config: dict, calibration: Callable[[], JointCalibration]) -> RealLeader:

@@ -5,11 +5,11 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from so101.conventions import JOINTS
 from so101.kinematics import DEFAULT_ARM, GRIPPER_FRAME_JOINT, POINTS, ArmPoints, load_arm
-from so101.math3d import rpy_to_quat_xyzw
-from so101.paths import KINEMATICS_DEFAULTS_PATH
+from so101.utils.paths import KINEMATICS_DEFAULTS_PATH
 
 HOME = dict.fromkeys(JOINTS, 0.0)
 HOME_TIP = (0.391, 0.000, 0.227)  # metres: the gripper frame with every joint at 0 rad
@@ -64,13 +64,8 @@ def urdf_origin(origin: ET.Element | None) -> np.ndarray:
     """A URDF <origin> as a 4x4 transform, read without yourdfpy: rotation Rz(yaw) @ Ry(pitch) @ Rx(roll)."""
     xyz = [float(v) for v in origin.get("xyz", "0 0 0").split()] if origin is not None else [0.0] * 3
     roll, pitch, yaw = [float(v) for v in origin.get("rpy", "0 0 0").split()] if origin is not None else [0.0] * 3
-    x, y, z, w = rpy_to_quat_xyzw(roll, pitch, yaw)
     transform = np.eye(4)
-    transform[:3, :3] = [
-        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-    ]
+    transform[:3, :3] = Rotation.from_euler("xyz", [roll, pitch, yaw]).as_matrix()
     transform[:3, 3] = xyz
     return transform
 

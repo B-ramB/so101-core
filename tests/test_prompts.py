@@ -1,8 +1,8 @@
-"""so101.prompts: yes/no and numbered-choice questions, with `input` replaced by scripted answers."""
+"""so101.utils.prompts: yes/no and numbered-choice questions, with `input` replaced by scripted answers."""
 
 import pytest
 
-from so101.prompts import ask_choice, ask_yes_no
+from so101.utils.prompts import ask_choice, ask_yes_no
 
 
 @pytest.fixture

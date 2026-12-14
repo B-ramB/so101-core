@@ -89,6 +89,21 @@ Keys are plain joint names. lerobot dicts use `"<joint>.pos"`, so strip the suff
 to pose the leader URDF (gripper 0 … 0.785 rad), the Rerun view rescales the gripper with
 `rescale_gripper(value, follower_limits, leader_limits)`, which keeps the opening in percent.
 
+## Rotations and frames
+
+so101 has no quaternion code of its own: rotations are `scipy.spatial.transform.Rotation`.
+
+| What | Convention | In scipy |
+| --- | --- | --- |
+| `rpy` in a URDF, `rpy_deg` in visualization.json | roll about X, then pitch about Y, then yaw about Z, about fixed axes | `Rotation.from_euler("xyz", rpy)` (lowercase = fixed axes) |
+| Quaternions for scipy and Rerun | x, y, z, w | `rotation.as_quat()` |
+| Quaternions for MuJoCo (`MjSpec` cameras, `model.cam_quat`) | w, x, y, z | `rotation.as_quat(scalar_first=True)` |
+| Composing | `a * b` applies `b` first, then `a` | |
+
+Cameras: a Rerun camera looks along its +Z with +Y down; a MuJoCo camera looks along -Z with +Y up. The wrist camera
+is built once by `so101.viz.config.wrist_camera_rotation(cam)` (mount rpy, then the roll about the viewing axis); the
+sim adds a 180° turn about X to it (`so101.sim.model.wrist_camera_pose`).
+
 ## Datasets
 
 lerobot records datasets from the real arm in lerobot units. To compare or mix them with sim data, convert them with

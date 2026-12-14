@@ -16,7 +16,7 @@ from so101.conventions import (
     real_to_model,
     rescale_gripper,
 )
-from so101.paths import VIS_DEFAULTS_PATH
+from so101.utils.paths import VIS_DEFAULTS_PATH
 
 
 def test_real_to_model_identity():

@@ -13,7 +13,7 @@ Run with:
 import argparse
 import sys
 
-from so101.paths import pretty
+from so101.utils.paths import pretty
 
 
 def main() -> None:

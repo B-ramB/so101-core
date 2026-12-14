@@ -6,7 +6,7 @@ import pytest
 
 from so101.cli.teleop import run_teleop_loop
 from so101.conventions import GRIPPER_LOWER, GRIPPER_UPPER, gripper_percent_to_joint
-from so101.paths import CONFIG_DIR_NAME, find_project_root
+from so101.utils.paths import CONFIG_DIR_NAME, find_project_root
 
 pytest.importorskip("mujoco")
 from so101.sim.follower import MujocoFollower

@@ -8,7 +8,7 @@ import pytest
 import rerun as rr
 
 from so101.conventions import JOINTS
-from so101.paths import CONFIG_DIR_NAME, find_project_root
+from so101.utils.paths import CONFIG_DIR_NAME, find_project_root
 from so101.viz.rerun_arm import TIME, Visualizer
 
 URDF_DIR = find_project_root() / CONFIG_DIR_NAME / "urdf"

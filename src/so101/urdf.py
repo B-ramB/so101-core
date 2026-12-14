@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from so101.paths import FOLLOWER_URDF, LEADER_URDF, URDF_DIR, ensure_home, pretty
+from so101.utils.paths import FOLLOWER_URDF, LEADER_URDF, URDF_DIR, ensure_home, pretty
 
 DEFAULT_BUCKET = "hf://buckets/lerobot/robot-urdfs/so101"
 

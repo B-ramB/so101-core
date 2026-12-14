@@ -18,7 +18,6 @@ are shipped with the package and copied next to it; they `<include>` so101.xml.
 
 import itertools
 import json
-import math
 import os
 import re
 import shutil
@@ -27,10 +26,11 @@ from pathlib import Path
 import mujoco
 import numpy as np
 import trimesh
+from scipy.spatial.transform import Rotation
 
 from so101.conventions import JOINTS
-from so101.math3d import quat_multiply, rpy_to_quat_xyzw
-from so101.paths import FOLLOWER_URDF, MUJOCO_DIR, PACKAGE_DIR, SO101_HOME, VIS_DEFAULTS_PATH, ensure_home, pretty
+from so101.utils.paths import FOLLOWER_URDF, MUJOCO_DIR, PACKAGE_DIR, SO101_HOME, VIS_DEFAULTS_PATH, ensure_home, pretty
+from so101.viz.config import wrist_camera_rotation
 
 ROBOT_XML = "so101.xml"
 DEFAULT_SCENE = "scene_box.xml"
@@ -94,10 +94,9 @@ def wrist_camera_pose(cam: dict) -> tuple[list[float], list[float], float]:
     about the viewing axis). The Rerun camera looks along its +Z with +Y down; a MuJoCo camera looks along -Z with
     +Y up, so a final 180° turn about X maps one onto the other.
     """
-    mount = rpy_to_quat_xyzw(*(math.radians(a) for a in cam["rpy_deg"]))
-    view_roll = rpy_to_quat_xyzw(0.0, 0.0, math.radians(cam["roll_about_view_axis_deg"]))
-    x, y, z, w = quat_multiply(quat_multiply(mount, view_roll), [1.0, 0.0, 0.0, 0.0])
-    return [float(v) for v in cam["xyz_m"]], [w, x, y, z], float(cam["fov_y_deg"])
+    rotation = wrist_camera_rotation(cam) * Rotation.from_euler("x", 180, degrees=True)
+    quat = rotation.as_quat(scalar_first=True).tolist()
+    return [float(v) for v in cam["xyz_m"]], quat, float(cam["fov_y_deg"])
 
 
 def _add_wrist_camera(spec: mujoco.MjSpec, cam: dict) -> None:

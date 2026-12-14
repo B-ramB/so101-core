@@ -8,7 +8,7 @@ import pytest
 
 from so101.hardware import calibration
 from so101.hardware.calibration import list_calibration_files, run_calibration, select_existing_calibration
-from so101.paths import CALIBRATION_DIR
+from so101.utils.paths import CALIBRATION_DIR
 
 
 def make_files(*names_and_mtimes: tuple[str, float]) -> None:

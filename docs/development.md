@@ -19,7 +19,7 @@ CI (`.github/workflows/ci.yml`) runs the same two commands on every push to `mai
 
 ## Test isolation
 
-`tests/conftest.py` sets `SO101_HOME` to a fresh temp dir before any `so101` import. `so101.paths` reads that
+`tests/conftest.py` sets `SO101_HOME` to a fresh temp dir before any `so101` import. `so101.utils.paths` reads that
 variable at import time, so the tests never read or write your real `so101_config/`. Keep it that way: don't
 import `so101` from anything that runs before `conftest.py`.
 

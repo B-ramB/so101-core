@@ -5,8 +5,8 @@ from pathlib import Path
 
 from so101.hardware.cameras import detect_camera
 from so101.hardware.ports import detect_arm_ports, ensure_port_access
-from so101.paths import USB_CONFIG_DIR, ensure_home, pretty
-from so101.prompts import ask_yes_no
+from so101.utils.paths import USB_CONFIG_DIR, ensure_home, pretty
+from so101.utils.prompts import ask_yes_no
 
 
 def usb_config_path(day: str) -> Path:

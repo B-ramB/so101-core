@@ -24,7 +24,7 @@ import numpy as np
 import yourdfpy
 
 from so101.conventions import JOINTS
-from so101.paths import KINEMATICS_DEFAULTS_PATH
+from so101.utils.paths import KINEMATICS_DEFAULTS_PATH
 
 SUFFIX = ".pos"
 BASE_LINK = "base_link"

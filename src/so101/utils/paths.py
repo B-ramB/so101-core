@@ -47,7 +47,7 @@ VIS_CONFIG_PATH = SO101_HOME / "visualization.json"
 SAFETY_CONFIG_PATH = SO101_HOME / "safety.json"
 
 # Shipped with the package
-PACKAGE_DIR = Path(__file__).resolve().parent
+PACKAGE_DIR = Path(__file__).resolve().parent.parent  # src/so101, not src/so101/utils
 VIS_DEFAULTS_PATH = PACKAGE_DIR / "defaults" / "visualization.json"
 SAFETY_DEFAULTS_PATH = PACKAGE_DIR / "defaults" / "safety.json"
 # The arm points for the safety check; it names the URDF next to it (a copy of the follower URDF, no meshes)

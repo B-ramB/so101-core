@@ -7,7 +7,7 @@ import pytest
 
 from so101.cli import setup
 from so101.config import load_config
-from so101.paths import CALIBRATION_DIR, CONFIG_PATH, USB_CONFIG_DIR
+from so101.utils.paths import CALIBRATION_DIR, CONFIG_PATH, USB_CONFIG_DIR
 
 
 @pytest.fixture

@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 
 from so101.conventions import CAMERA_NAME, GRIPPER_LOWER, GRIPPER_UPPER, JOINTS, gripper_percent_to_joint
-from so101.paths import CONFIG_DIR_NAME, find_project_root
 from so101.robot import Follower
+from so101.utils.paths import CONFIG_DIR_NAME, find_project_root
 
 mujoco = pytest.importorskip("mujoco")
 from so101.sim.follower import MujocoFollower

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from so101.prompts import ask_choice, header
+from so101.utils.prompts import ask_choice, header
 
 
 def video_device_name(path: str) -> str:

@@ -17,7 +17,7 @@ import warnings
 import rerun as rr
 
 from so101.conventions import JOINTS, JointPositions
-from so101.paths import FOLLOWER_URDF, LEADER_URDF, VIS_CONFIG_PATH, pretty
+from so101.utils.paths import FOLLOWER_URDF, LEADER_URDF, VIS_CONFIG_PATH, pretty
 from so101.viz.config import VisualizationConfig
 from so101.viz.rerun_arm import ArmModel
 

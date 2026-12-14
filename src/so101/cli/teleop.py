@@ -40,9 +40,9 @@ import warnings
 
 from so101.config import load_config
 from so101.hardware.devices import make_follower_device, make_leader_device
-from so101.paths import FOLLOWER_URDF, SAFETY_CONFIG_PATH, VIS_CONFIG_PATH, pretty
 from so101.robot import Follower, Leader
 from so101.safety import SafeFollower
+from so101.utils.paths import FOLLOWER_URDF, SAFETY_CONFIG_PATH, VIS_CONFIG_PATH, pretty
 from so101.viz.config import VisualizationConfig
 
 
