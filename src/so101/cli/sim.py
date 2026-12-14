@@ -1,7 +1,7 @@
 """Open the simulated SO-101 follower in the MuJoCo viewer.
 
-The model is generated from the follower URDF in so101_config/urdf (fetch it with `uv run so101-fetch-urdfs`) and
-regenerated whenever the URDF changes. The arm starts in the home pose (every joint at 0 rad, the calibration mid
+The model is generated from the follower URDF in use (so101_config/description.json; the stock one is fetched with
+`uv run so101-fetch-urdfs`) and regenerated whenever the URDF changes or you switch to another. The arm starts in the home pose (every joint at 0 rad, the calibration mid
 stance). Move the joints with the sliders in the viewer's Control panel (right side): one per actuator, in radians.
 
 Run with:

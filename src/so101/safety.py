@@ -15,10 +15,12 @@ A task can narrow the workspace for itself, never widen it: `SafeFollower(robot,
 the torque off, so the real arm doesn't drop.
 
 The limits come from so101_config/safety.json, created from the package defaults (so101/defaults/safety.json) on
-first use. See docs/safety.md for what this does and does not protect against.
+first use, and must lie inside the joint ranges of the follower URDF in use. See docs/safety.md for what this does and
+does not protect against.
 
-Plain Python and numpy (the workspace check uses `so101.kinematics`, which reads the packaged URDF with yourdfpy): no
-lerobot or mujoco import and no downloaded file, so all of it is unit-testable without hardware.
+Plain Python and numpy (the workspace check uses `so101.kinematics`, which reads the follower URDF in use with
+yourdfpy, or the copy shipped in the package when the stock URDFs have not been fetched): no lerobot or mujoco import,
+so all of it is unit-testable without hardware.
 """
 
 import json
@@ -32,7 +34,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from so101.conventions import JOINTS
-from so101.kinematics import POINTS, ArmPoints
+from so101.kinematics import Arm, ArmPoint, ArmPoints, active_arm
 from so101.utils.paths import SAFETY_CONFIG_PATH, SAFETY_DEFAULTS_PATH, pretty
 from so101.viz.config import ensure_user_config, merge_defaults
 
@@ -60,7 +62,7 @@ def _finite(value: Any) -> bool:
 
 @dataclass(frozen=True)
 class Workspace:
-    """Where every checked point of the arm (`so101.kinematics.POINTS`) must stay, in metres in the base frame.
+    """Where every checked point of the arm (`so101.kinematics.ArmPoints`) must stay, in metres in the base frame.
 
     The base frame has base_link at the origin, x forward, z up; the table is z = 0. `r` is the horizontal distance
     from the base's z axis, sqrt(x² + y²). Each bound is optional: None means no limit.
@@ -122,9 +124,15 @@ class Workspace:
     def contains(self, point: Sequence[float], radius: float = 0.0) -> bool:
         return self.excess(point, radius) == 0.0
 
-    def arm_excess(self, positions: Mapping[str, Sequence[float]]) -> float:
-        """`excess` summed over the arm points from `ArmPoints.positions`, each with its clearance radius."""
-        return sum(self.excess(position, POINTS[name].radius) for name, position in positions.items())
+    def arm_excess(
+        self, positions: Mapping[str, Sequence[float]], points: Mapping[str, ArmPoint] | None = None
+    ) -> float:
+        """`excess` summed over the arm points from `ArmPoints.positions`, each with its clearance radius.
+
+        points: the arm's points, for their radii (`ArmPoints.points`); defaults to those of the arm in use.
+        """
+        points = points if points is not None else active_arm().points
+        return sum(self.excess(position, points[name].radius) for name, position in positions.items())
 
     def tightened(self, other: "Workspace | None") -> "Workspace":
         """The intersection of this workspace and `other`: every bound is the stricter of the two.
@@ -156,10 +164,10 @@ def leaves_workspace(
     if not workspace.bounded:
         return False
     arm = arm if arm is not None else ArmPoints()
-    after = workspace.arm_excess(arm.positions(requested))
+    after = workspace.arm_excess(arm.positions(requested), arm.points)
     if after == 0.0:
         return False
-    return after > workspace.arm_excess(arm.positions(previous)) + WORKSPACE_TOLERANCE
+    return after > workspace.arm_excess(arm.positions(previous), arm.points) + WORKSPACE_TOLERANCE
 
 
 @dataclass(frozen=True)
@@ -230,23 +238,41 @@ class SafetyLimits:
         """The package defaults (so101/defaults/safety.json). Writes nothing."""
         return cls.from_dict(json.loads(SAFETY_DEFAULTS_PATH.read_text()))
 
+    def outside_urdf_ranges(self, arm: Arm) -> list[str]:
+        """The joints whose soft limits reach outside the URDF's joint range in `arm`, as messages."""
+        problems = []
+        for joint, (lower, upper) in self.joint_limits.items():
+            urdf_lower, urdf_upper = arm.joint_ranges[joint]
+            if lower < urdf_lower or upper > urdf_upper:
+                problems.append(
+                    f"joint_limits.{joint} [{lower}, {upper}] reaches outside the range [{urdf_lower}, {urdf_upper}] "
+                    f"of {pretty(arm.urdf)}"
+                )
+        return problems
+
     @classmethod
-    def load(cls, path: Path = SAFETY_CONFIG_PATH) -> "SafetyLimits":
+    def load(cls, path: Path = SAFETY_CONFIG_PATH, arm: Arm | None = None) -> "SafetyLimits":
         """Your limits file on top of the package defaults; the file is created from the defaults when missing.
 
         Keys missing from the file are filled from the defaults. `rest_pose` is the exception: it is one pose, so a
-        `rest_pose` in your file is used as a whole and must name every joint. Invalid limits raise a ValueError naming
-        the file.
+        `rest_pose` in your file is used as a whole and must name every joint. The joint limits must lie inside the
+        joint ranges of `arm`'s URDF (default: the arm in use, `so101.kinematics.active_arm()`). Invalid limits raise a
+        ValueError naming the file.
         """
         if ensure_user_config(path, SAFETY_DEFAULTS_PATH):
             print(f"Created {pretty(path)} from the package defaults.")
         defaults = json.loads(SAFETY_DEFAULTS_PATH.read_text())
+        arm = arm if arm is not None else active_arm()
         try:
             user = json.loads(path.read_text())
             merged = merge_defaults(defaults, user)
             if "rest_pose" in user:
                 merged["rest_pose"] = user["rest_pose"]
-            return cls.from_dict(merged)
+            limits = cls.from_dict(merged)
+            problems = limits.outside_urdf_ranges(arm)
+            if problems:
+                raise ValueError("; ".join(problems))
+            return limits
         except (ValueError, TypeError) as e:
             hint = ""
             if str(e).startswith("rest_pose"):

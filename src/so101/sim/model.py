@@ -1,7 +1,8 @@
-"""MuJoCo model of the SO-101 follower, generated from the follower URDF in so101_config/urdf.
+"""MuJoCo model of the SO-101 follower, generated from the follower URDF in use (so101_config/description.json).
 
-MuJoCo reads URDF directly, so the joints, limits, inertias and meshes come straight from `so101_new_calib.urdf`
-(the same "new_calib" zero as the real arm and the Rerun view). On top of that this module adds what a URDF cannot
+MuJoCo reads URDF directly, so the joints, limits, inertias and meshes come straight from the URDF: by default the
+stock `so101_new_calib.urdf` in so101_config/urdf (the same "new_calib" zero as the real arm and the Rerun view), or
+your own (`so101-urdf import`, see `so101.description`). On top of that this module adds what a URDF cannot
 describe:
 
 - a position actuator per joint, named after the joint (`JOINTS`), with the STS3215 parameters tuned in MuJoCo
@@ -16,6 +17,7 @@ The result is written to so101_config/mujoco/so101.xml. Scenes (`scene_box.xml`:
 are shipped with the package and copied next to it; they `<include>` so101.xml.
 """
 
+import hashlib
 import itertools
 import json
 import os
@@ -29,10 +31,13 @@ import trimesh
 from scipy.spatial.transform import Rotation
 
 from so101.conventions import JOINTS
-from so101.utils.paths import FOLLOWER_URDF, MUJOCO_DIR, PACKAGE_DIR, SO101_HOME, VIS_DEFAULTS_PATH, ensure_home, pretty
+from so101.description import RobotDescription
+from so101.utils.paths import MUJOCO_DIR, PACKAGE_DIR, SO101_HOME, VIS_DEFAULTS_PATH, ensure_home, pretty
 from so101.viz.config import wrist_camera_rotation
 
 ROBOT_XML = "so101.xml"
+# Next to so101.xml: which URDF it was generated from (path and sha256), so switching URDFs regenerates it
+SOURCE_JSON = "source.json"
 DEFAULT_SCENE = "scene_box.xml"
 SCENES_DIR = PACKAGE_DIR / "sim" / "scenes"
 WRIST_CAMERA = "wrist_cam"
@@ -133,8 +138,22 @@ def _split_gripper_collisions(spec: mujoco.MjSpec, meshdir: Path, slabs: int = G
         spec.delete(geom)
 
 
-def build_spec(urdf: Path = FOLLOWER_URDF) -> mujoco.MjSpec:
-    """The robot as an MjSpec: the URDF plus actuators, servo parameters and solver options."""
+def follower_urdf(urdf: Path | None = None) -> Path:
+    """`urdf`, or the follower URDF in use (so101_config/description.json). FileNotFoundError when it is missing."""
+    if urdf is not None:
+        if not urdf.exists():
+            raise FileNotFoundError(f"No URDF found at {pretty(urdf)}.")
+        return urdf
+    description = RobotDescription.load()
+    if not description.follower_urdf.exists():
+        raise FileNotFoundError(f"No URDF found at {pretty(description.follower_urdf)}. {description.missing_hint()}")
+    return description.follower_urdf
+
+
+def build_spec(urdf: Path | None = None) -> mujoco.MjSpec:
+    """The robot as an MjSpec: the URDF (default: the follower URDF in use) plus actuators, servo parameters and solver
+    options."""
+    urdf = follower_urdf(urdf)
     spec = _urdf_to_spec(urdf)
     spec.modelname = "so101"
 
@@ -180,23 +199,34 @@ def build_spec(urdf: Path = FOLLOWER_URDF) -> mujoco.MjSpec:
     return spec
 
 
+def _source(urdf: Path) -> dict:
+    return {"urdf": str(urdf.resolve()), "sha256": hashlib.sha256(urdf.read_bytes()).hexdigest()}
+
+
 def _stale(dest: Path, urdf: Path) -> bool:
-    """True when so101.xml or a scene is missing, or older than the URDF, this module or a shipped scene."""
+    """True when so101.xml or a scene is missing, was generated from another URDF (path or content), or is older than
+    the URDF, this module or a shipped scene."""
     outputs = [dest / ROBOT_XML, *(dest / scene.name for scene in SCENES_DIR.glob("*.xml"))]
     if not all(path.exists() for path in outputs):
+        return True
+    try:
+        if json.loads((dest / SOURCE_JSON).read_text()) != _source(urdf):
+            return True
+    except (OSError, ValueError):
         return True
     inputs = [urdf, Path(__file__), VIS_DEFAULTS_PATH, *SCENES_DIR.glob("*.xml")]
     return max(p.stat().st_mtime for p in inputs) > min(p.stat().st_mtime for p in outputs)
 
 
-def ensure_model(urdf: Path = FOLLOWER_URDF, dest: Path = MUJOCO_DIR, force: bool = False) -> Path:
+def ensure_model(urdf: Path | None = None, dest: Path = MUJOCO_DIR, force: bool = False) -> Path:
     """Generate so101.xml from the URDF (and copy the scenes) into `dest` when missing or out of date.
 
-    Regenerates whenever the URDF, this module or a shipped scene is newer than the files in `dest`, so the model
-    always follows the current URDF. The meshes are not copied: so101.xml points at the URDF's folder. Returns `dest`.
+    `urdf` defaults to the follower URDF in use (so101_config/description.json). Regenerates whenever the URDF differs
+    from the one so101.xml was generated from (source.json), or the URDF, this module or a shipped scene is newer than
+    the files in `dest`, so the model always follows the current URDF. The meshes are not copied: so101.xml points at
+    the URDF's folder. Returns `dest`.
     """
-    if not urdf.exists():
-        raise FileNotFoundError(f"No URDF found at {pretty(urdf)}. Fetch it with `uv run so101-fetch-urdfs`.")
+    urdf = follower_urdf(urdf)
     if not force and not _stale(dest, urdf):
         return dest
 
@@ -214,10 +244,11 @@ def ensure_model(urdf: Path = FOLLOWER_URDF, dest: Path = MUJOCO_DIR, force: boo
     (dest / ROBOT_XML).write_text(xml)
     for scene in SCENES_DIR.glob("*.xml"):
         shutil.copyfile(scene, dest / scene.name)
+    (dest / SOURCE_JSON).write_text(json.dumps(_source(urdf), indent=4) + "\n")
     return dest
 
 
-def load_model(scene: str = DEFAULT_SCENE, urdf: Path = FOLLOWER_URDF, dest: Path = MUJOCO_DIR) -> mujoco.MjModel:
+def load_model(scene: str = DEFAULT_SCENE, urdf: Path | None = None, dest: Path = MUJOCO_DIR) -> mujoco.MjModel:
     """Compile a scene from `dest`, generating the model first if needed. Pass `ROBOT_XML` for the bare arm."""
     ensure_model(urdf, dest)
     path = dest / scene

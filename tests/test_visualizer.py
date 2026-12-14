@@ -8,7 +8,8 @@ import pytest
 import rerun as rr
 
 from so101.conventions import JOINTS
-from so101.utils.paths import CONFIG_DIR_NAME, find_project_root
+from so101.description import RobotDescription
+from so101.utils.paths import CONFIG_DIR_NAME, KINEMATICS_DEFAULTS_PATH, find_project_root
 from so101.viz.rerun_arm import TIME, Visualizer
 
 URDF_DIR = find_project_root() / CONFIG_DIR_NAME / "urdf"
@@ -121,10 +122,11 @@ def test_arm_models_and_series_styles(tmp_path, monkeypatch):
     if not (URDF_DIR / "so101_new_calib.urdf").exists():
         pytest.skip(f"no URDF in {URDF_DIR}; run `uv run so101-fetch-urdfs`")
     # The test SO101_HOME has no URDFs: use this repo's.
-    monkeypatch.setattr("so101.viz.rerun_arm.FOLLOWER_URDF", URDF_DIR / "so101_new_calib.urdf")
-    monkeypatch.setattr("so101.viz.rerun_arm.LEADER_URDF", URDF_DIR / "so101_leader_new_calib.urdf")
+    description = RobotDescription(
+        URDF_DIR / "so101_new_calib.urdf", URDF_DIR / "so101_leader_new_calib.urdf", KINEMATICS_DEFAULTS_PATH
+    )
     path = tmp_path / "arms.rrd"
-    vis = Visualizer(spawn=False, save=path)
+    vis = Visualizer(spawn=False, save=path, description=description)
     measured = {f"{joint}.pos": 0.1 for joint in JOINTS}
     vis.log_step(measured, {f"{joint}.pos": 0.2 for joint in JOINTS}, measured, t=0.0)
     vis.close()

@@ -21,7 +21,7 @@ import numpy as np
 
 from so101.conventions import CAMERA_NAME, EFFORT_SUFFIX, JOINTS, VELOCITY_SUFFIX
 from so101.sim.model import DEFAULT_SCENE, WRIST_CAMERA, home, load_model, wrist_camera_pose
-from so101.utils.paths import FOLLOWER_URDF, MUJOCO_DIR
+from so101.utils.paths import MUJOCO_DIR
 
 SUFFIX = ".pos"
 
@@ -35,6 +35,7 @@ class MujocoFollower:
         Its pose comes from so101_config/visualization.json -> wrist_camera, the same as in the Rerun view.
     viewer: open the passive MuJoCo viewer and sync it after every step.
     scene: scene file in `dest` (so101_config/mujoco by default).
+    urdf: the follower URDF the model is generated from; None for the one in use (so101_config/description.json).
     joint_state: also report each joint's velocity (`"<joint>.vel"`, rad/s) and actuator effort (`"<joint>.effort"`,
         N·m: the position actuator's torque, within ±`so101.sim.model.ACTUATOR_FORCE`) in the observation.
     """
@@ -48,7 +49,7 @@ class MujocoFollower:
         viewer: bool = False,
         scene: str = DEFAULT_SCENE,
         camera_size: tuple[int, int] = (640, 480),
-        urdf: Path = FOLLOWER_URDF,
+        urdf: Path | None = None,
         dest: Path = MUJOCO_DIR,
         joint_state: bool = False,
     ):

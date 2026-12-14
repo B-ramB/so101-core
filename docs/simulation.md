@@ -32,12 +32,15 @@ shows the collision shapes.
 
 ```
 so101_config/mujoco/
-├── so101.xml       the arm (generated from so101_config/urdf/so101_new_calib.urdf)
+├── so101.xml       the arm (generated from the follower URDF in use, by default so101_config/urdf/so101_new_calib.urdf)
+├── source.json     which URDF so101.xml was generated from (path and sha256)
 └── scene_box.xml   floor, light and a box; includes so101.xml (copied from src/so101/sim/scenes/)
 ```
 
-It regenerates them whenever the URDF, `model.py` or a shipped scene is newer, so the model always follows the current
-URDF. `so101.xml` points at the URDF's meshes (`meshdir="../urdf"`); they are not copied. Don't edit the generated files:
+The follower URDF is the one in `so101_config/description.json` (the stock one unless you switched with
+`so101-urdf use`, see [setup.md](setup.md#your-own-urdfs-so101-urdf)). It regenerates the files whenever that URDF is
+another file or has changed (`source.json`), or `model.py` or a shipped scene is newer, so the model always follows the
+current URDF. `so101.xml` points at the URDF's meshes (`meshdir="../urdf"`); they are not copied. Don't edit the generated files:
 change the code or add a scene to `src/so101/sim/scenes/`.
 
 What comes from the URDF: links, joint names, axes and limits, masses and inertias, visual and collision meshes. The
@@ -150,8 +153,11 @@ It takes any follower and leader with the interfaces above, so the same code dri
 
 ## Tests
 
-`tests/test_sim_model.py`, `tests/test_sim_follower.py` and `tests/test_sim_teleop.py` (marker `sim`) need the `sim`
-extra and `so101_config/urdf/` in this checkout; they are skipped otherwise. `test_sim_model.py` checks that the
+`tests/test_sim_model.py`, `tests/test_sim_follower.py`, `tests/test_sim_teleop.py` and
+`tests/test_sim_kinematics.py` (marker `sim`) need the `sim` extra and `so101_config/urdf/` in this checkout; they are
+skipped otherwise, so run them with `--extra sim`. `test_sim_kinematics.py` runs the checks of `so101-urdf check` on
+the stock URDF, and fails when the fetched URDF no longer equals the packaged fallback copy: copy the fetched
+`so101_new_calib.urdf` over `src/so101/defaults/so101.urdf` and update `checked` in `src/so101/defaults/kinematics.json`. `test_sim_model.py` checks that the
 model compiles, that the actuator names equal `JOINTS`, that 1000 steps from the home pose stay finite and in place,
 and that the arm can pick up the box. `test_sim_follower.py` checks that the keys equal the real follower's, that the mid stance comes
 back within 1° after 1 s, that a 20° step on `wrist_flex` settles within 2° in 1 s, partial actions, clipping, reset

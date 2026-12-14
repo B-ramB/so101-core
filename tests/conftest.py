@@ -17,8 +17,15 @@ os.environ["SO101_HOME"] = str(TEST_HOME)
 
 @pytest.fixture(autouse=True)
 def empty_so101_home():
-    """Every test starts with an empty SO101_HOME, so files written by one test never leak into the next."""
+    """Every test starts with an empty SO101_HOME, so files written by one test never leak into the next.
+
+    The safety checks then fall back to the packaged follower URDF (and print that warning): no URDFs are fetched.
+    """
+    from so101.kinematics import reset_active_arm
+
+    reset_active_arm()
     yield TEST_HOME
+    reset_active_arm()
     for child in TEST_HOME.iterdir():
         if child.is_dir():
             shutil.rmtree(child)

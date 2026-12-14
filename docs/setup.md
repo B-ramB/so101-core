@@ -9,7 +9,8 @@ written to `so101_config/` in your project; see [use-in-your-project.md](use-in-
 uv run so101-setup
 ```
 
-0. Offers to download the URDFs into `so101_config/urdf/` when they are missing.
+0. Offers to download the URDFs into `so101_config/urdf/` when they are missing (unless you use your own, see
+   [`so101-urdf`](#your-own-urdfs-so101-urdf)).
 1. Asks whether calibration files are already present in `so101_config/calibration/`.
    - **No**: both arms are calibrated after port detection.
    - **Yes**: you pick the existing leader and follower files and only the USB connections are set up.
@@ -79,9 +80,35 @@ Syncs the SO-101 URDFs and meshes from the lerobot Hugging Face bucket into `so1
 are downloaded). Use `--bucket hf://buckets/<namespace>/<bucket>/<prefix>` or the `URDF_BUCKET` environment variable
 for another source.
 
-The safety checks don't use these files: they read their own copy of the follower URDF (no meshes), shipped in the
-package as `so101/defaults/so101.urdf`. When the fetched follower URDF changes, copy it over that file and
-run `uv run pytest -m sim`, which checks the copy against the MuJoCo model built from the fetched URDF.
+These are the URDFs everything uses by default: the safety checks, the MuJoCo sim and the Rerun views. Fetch them in
+every project. Until you do, the safety checks fall back to a copy of the follower URDF shipped in the package
+(`so101/defaults/so101.urdf`) and print a warning each time a program starts.
+
+## Your own URDFs: `so101-urdf`
+
+```bash
+uv run so101-urdf show                                    # the URDFs in use and whether they were checked
+uv run so101-urdf import my_arm.urdf --name long_arm      # copy a URDF + meshes in and switch to it
+uv run --extra sim so101-urdf check                       # check the safety layer's arm points against it
+uv run so101-urdf use stock                               # switch back (or `use long_arm`)
+```
+
+`so101_config/description.json` says which follower and leader URDF are in use; without it, it is the stock
+SO-101 from `so101-fetch-urdfs`. `import` copies a follower URDF (and with `--leader` a leader URDF) into
+`so101_config/robots/<name>/` with every mesh it references (relative paths, `package://` and `file://` URLs), and
+switches to it (`--no-use` to only import). The follower URDF must have the SO-101 joints: `shoulder_pan`,
+`shoulder_lift`, `elbow_flex`, `wrist_flex`, `wrist_roll` and `gripper`, each revolute about its z axis with a
+`<limit>`, as a chain from `base_link`, plus the fixed `gripper_frame_joint`. Link lengths, meshes and joint ranges
+can differ: an arm with longer links works, with the safety checks computing its points from its own URDF.
+
+The safety layer's arm points (the elbow, wrist, gripper frame and jaw tips, see [safety.md](safety.md)) sit on the
+links, and the jaw tips were measured on the stock jaw meshes. kinematics.json records the URDF they were checked
+against. With any other URDF the points are still used, but the safety checks print a warning until
+`uv run --extra sim so101-urdf check` passes. That command builds the MuJoCo model from the URDF and checks the
+forward kinematics, that the jaw tips are on the jaw meshes (and suggests new offsets when they are not), that the
+base does not sit above z = 0, and that the joint limits in `safety.json` lie inside the URDF's joint ranges. Then it
+records the URDF in your copy of the points (`so101_config/robots/<name>/kinematics.json`, or
+`so101_config/kinematics.json` for the stock description). Edit that copy to move a point or change its radius.
 
 ## Teleoperate: `so101-teleop`
 

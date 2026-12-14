@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from so101.conventions import JOINTS
-from so101.kinematics import POINTS, ArmPoints
+from so101.kinematics import ArmPoints
 from so101.safety import SafeFollower, SafetyLimits, UnsafeActionError, Workspace
 from so101.utils.paths import CONFIG_DIR_NAME, find_project_root
 
@@ -107,7 +107,7 @@ def test_the_table_stops_the_gripper_just_above_it(model_dir):
             robot.send_action({"elbow_flex.pos": 3.0})
         assert robot.last_held
         goal = dict(robot._goal)
-        lowest = min(p[2] - POINTS[name].radius for name, p in arm.positions(goal).items())
+        lowest = min(p[2] - arm.points[name].radius for name, p in arm.positions(goal).items())
         assert z_min <= lowest < z_min + 0.05  # stopped within one step of the table
         sim = robot.robot
         tip = sim.data.body("gripper_frame_link").xpos

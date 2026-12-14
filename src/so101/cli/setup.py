@@ -1,7 +1,8 @@
 """Interactive setup for the SO-101 leader and follower arms.
 
 Steps:
-  0. Offer to download the SO-101 URDFs into so101_config/urdf when they are missing.
+  0. Offer to download the SO-101 URDFs into so101_config/urdf when they are missing (and in use: not when
+     so101_config/description.json names your own URDFs).
   1. Ask whether calibration files already exist in so101_config/calibration.
   2. If so101_config/usb_configs/usb_ports_<today>.json exists, offer to reuse it and skip
      USB detection. Otherwise detect the USB port of each arm (unplug / replug, like
@@ -31,6 +32,7 @@ from pathlib import Path
 
 from so101.config import load_config, save_config
 from so101.conventions import FOLLOWER_TYPE, LEADER_TYPE
+from so101.description import RobotDescription
 from so101.hardware.calibration import run_calibration, select_existing_calibration
 from so101.hardware.rest_pose import setup_rest_pose
 from so101.hardware.usb_config import setup_usb, usb_config_path
@@ -87,15 +89,14 @@ def main() -> None:
 
     header("SO-101 arm setup")
     print(f"Project config folder: {pretty(CALIBRATION_DIR.parent)}")
-    if not urdfs_present():
+    if RobotDescription.load().is_stock and not urdfs_present():
         if ask_yes_no(f"No SO-101 URDFs in {pretty(URDF_DIR)}. Download them now?", default=True):
             fetch_urdfs()
         else:
             print("Skipping. Get them later with `uv run so101-fetch-urdfs`.")
 
     has_files = ask_yes_no(
-        f"Are the calibration files already present in {pretty(CALIBRATION_DIR)}? "
-        "(yes = only set up USB connections)",
+        f"Are the calibration files already present in {pretty(CALIBRATION_DIR)}? (yes = only set up USB connections)",
         default=False,
     )
 

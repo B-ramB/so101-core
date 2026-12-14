@@ -46,7 +46,9 @@ set `requires-python = ">=3.12,<3.13"` in its `pyproject.toml` and run `uv pytho
 
 **URDFs.** The sim is generated from the follower URDF, so `so101-fetch-urdfs` comes before the first sim run.
 Without it, `connect()` stops with `No URDF found at so101_config/urdf/so101_new_calib.urdf`. `so101-setup` offers
-to fetch them as well.
+to fetch them as well. The safety checks use the same URDF; before it is fetched they fall back to a copy shipped in
+the package, with a warning. To use your own URDF (e.g. longer links), see
+[`so101-urdf`](setup.md#your-own-urdfs-so101-urdf).
 
 ## `make_follower`
 
@@ -92,6 +94,8 @@ the real arm:
 ```
 so101_config/
 ├── urdf/               URDFs + meshes (so101-fetch-urdfs)
+├── robots/<name>/      your own URDFs + meshes (so101-urdf import)
+├── description.json    which URDFs are in use (so101-urdf use; optional, default: the stock ones)
 ├── calibration/        leader / follower calibration files
 ├── visualization.json  camera pose and joint offsets for the Rerun models
 ├── safety.json         soft joint limits, max step, workspace and rest pose for SafeFollower
