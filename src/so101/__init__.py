@@ -6,4 +6,4 @@ Control code starts at `make_follower` (`so101.robot`): the sim or the real arm,
 from so101.robot import make_follower
 
 __all__ = ["make_follower"]
-__version__ = "0.2.0"
+__version__ = "0.3.0"

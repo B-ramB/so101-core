@@ -26,7 +26,7 @@ In another project (Python 3.12), with the sim:
 
 ```bash
 uv init --python 3.12 my-arm-project && cd my-arm-project
-uv add "so101-core[sim] @ git+https://github.com/B-ramB/so101-core@v0.2.0"
+uv add "so101-core[sim] @ git+https://github.com/B-ramB/so101-core@v0.3.0"
 uv run so101-fetch-urdfs
 ```
 
