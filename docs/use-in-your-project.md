@@ -8,7 +8,7 @@ arm, with `SafeFollower` in between.
 
 ```bash
 uv init --python 3.12 my-arm-project && cd my-arm-project
-uv add "so101-core[sim] @ git+https://github.com/B-ramB/so101-core@v0.2.0"
+uv add "so101-core[sim] @ git+https://github.com/B-ramB/so101-core@v0.3.0"
 uv run so101-fetch-urdfs      # the follower URDF + meshes in ./so101_config/urdf/ (the sim needs them)
 uv run so101-setup            # real arm only: creates ./so101_config/
 uv run python control.py
@@ -33,7 +33,7 @@ A fuller version that prints what the safety layer clipped and takes `--real` is
 [examples/joint_control.py](../examples/joint_control.py). Copy it into your project:
 
 ```bash
-curl -O https://raw.githubusercontent.com/B-ramB/so101-core/v0.2.0/examples/joint_control.py
+curl -O https://raw.githubusercontent.com/B-ramB/so101-core/v0.3.0/examples/joint_control.py
 uv run python joint_control.py                  # sim, 5 s
 uv run python joint_control.py --amplitude 2    # past the soft limit: the safety layer clips it
 uv run python joint_control.py --real           # the real arm
@@ -53,7 +53,8 @@ the package, with a warning. To use your own URDF (e.g. longer links), see
 ## `make_follower`
 
 ```python
-make_follower(kind="sim", *, safe=True, camera=False, viewer=False, control_hz=30, scene=None, workspace=None)
+make_follower(kind="sim", *, safe=True, camera=False, viewer=False, control_hz=30, scene=None, workspace=None,
+              joint_state=False)
 ```
 
 It returns the follower, not connected yet. Use it as a context manager: `with` connects it, and on the way out
@@ -68,6 +69,7 @@ It returns the follower, not connected yet. Use it as a context manager: `with` 
 | `control_hz` | sim only: each `send_action` advances the sim by 1/`control_hz` s. Pace your loop at the same rate |
 | `scene` | sim only: the scene file in `so101_config/mujoco/`, by default `scene_box.xml`; `"so101.xml"` is the arm alone. A scene of your own (a task's table and objects) goes in that folder and includes `so101.xml`, see [simulation.md](simulation.md) |
 | `workspace` | narrow the workspace from `safety.json` for this task, e.g. `Workspace(z_min=0.05)` from `so101.safety`; it never widens it |
+| `joint_state` | sim only: also report joint velocities (`"<joint>.vel"`, rad/s) and efforts (`"<joint>.effort"`, N·m) in the observation, e.g. for the plots in [visualization.md](visualization.md) |
 
 What you get is a `so101.robot.Follower`: `get_observation()` returns `{"shoulder_pan.pos": ..., ..., "gripper.pos":
 ...}` in **model radians**, and `send_action()` takes the same keys; a partial action only moves the joints it names.
@@ -110,13 +112,13 @@ inside the project, so they find the same folder. To reuse a calibration in anot
 
 ## Pinning and updating
 
-Pin a release with its tag in the URL, as above (`@v0.2.0`); `uv.lock` then records the exact commit, so everyone on
+Pin a release with its tag in the URL, as above (`@v0.3.0`); `uv.lock` then records the exact commit, so everyone on
 the project gets the same so101-core. `@<commit>` pins a commit and `@main` follows the main branch.
 
 To update, add it again with the new tag:
 
 ```bash
-uv add "so101-core[sim] @ git+https://github.com/B-ramB/so101-core@v0.3.0"
+uv add "so101-core[sim] @ git+https://github.com/B-ramB/so101-core@v0.4.0"
 ```
 
 On `@main`, `uv lock --upgrade-package so101-core && uv sync` pulls the latest commit. Your `so101_config/` is kept:
