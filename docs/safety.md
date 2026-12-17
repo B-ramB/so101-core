@@ -97,9 +97,14 @@ Each bound is optional (`null` = no limit). `r` is the horizontal distance from 
 `z_min = 0.01`: 1 cm above the table.
 
 **Which points are checked.** `so101.kinematics.ArmPoints` computes them from the joint targets with numpy forward
-kinematics, no mujoco, so it runs with the real arm too. The joint origins come from a copy of the follower URDF
-shipped in the package (`so101/defaults/so101.urdf`, read with yourdfpy), so no `so101-fetch-urdfs` is
-needed. The points, their offsets and clearance radii are in `so101/defaults/kinematics.json`:
+kinematics, no mujoco, so it runs with the real arm too. The joint origins come from the follower URDF in use (read
+with yourdfpy): the stock one from `so101-fetch-urdfs`, or your own (`so101-urdf import`, see
+[setup.md](setup.md#your-own-urdfs-so101-urdf)), so an arm with longer links gets its own points. Before the URDFs are
+fetched, the safety checks fall back to a copy of the stock follower URDF shipped in the package
+(`so101/defaults/so101.urdf`) and print a warning. The points, their offsets and clearance radii are in
+`so101/defaults/kinematics.json` (or your checked copy of it). With a URDF they were not checked against, the safety
+checks print a warning until `uv run --extra sim so101-urdf check` passes. The joint limits in `safety.json` must lie
+inside the URDF's joint ranges; `SafetyLimits.load()` raises otherwise.
 
 | Point | Where | Clearance radius |
 |---|---|---|

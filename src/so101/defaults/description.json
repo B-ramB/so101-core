@@ -1,0 +1,11 @@
+{
+    "_help": {
+        "follower_urdf": "The follower URDF (with its meshes next to it) that everything uses: the safety checks, the MuJoCo model and the Rerun views. Relative to so101_config/, or absolute. The default is the stock SO-101 URDF that `uv run so101-fetch-urdfs` downloads.",
+        "leader_urdf": "The leader URDF for the Rerun views; null for none.",
+        "kinematics": "The arm points of the safety check (see so101/defaults/kinematics.json); null for the packaged ones. `uv run so101-urdf check` writes your own copy when it checks a URDF the packaged points were not checked against.",
+        "switching": "`uv run so101-urdf import <urdf> --name <name>` adds your own URDF and switches to it; `uv run so101-urdf use <name>|stock` switches back and forth."
+    },
+    "follower_urdf": "urdf/so101_new_calib.urdf",
+    "leader_urdf": "urdf/so101_leader_new_calib.urdf",
+    "kinematics": null
+}

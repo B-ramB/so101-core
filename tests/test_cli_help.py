@@ -15,6 +15,7 @@ def test_entry_points_are_installed():
         "so101-teleop",
         "so101-view-urdf",
         "so101-fetch-urdfs",
+        "so101-urdf",
         "so101-sim",
     }
 

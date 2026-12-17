@@ -1,4 +1,4 @@
-"""Show the SO-101 follower and leader URDF models in Rerun at the calibration mid stance, without any arm connected.
+"""Show the follower and leader URDF models in use (so101_config/description.json) in Rerun at the calibration mid stance, without any arm connected.
 
 lerobot calibrates every joint around the middle of its range of motion: in the mid stance every body joint reads
 0 degrees and the gripper reads 50 %. This command draws both models in exactly that stance, passed through the joint
@@ -17,7 +17,8 @@ import warnings
 import rerun as rr
 
 from so101.conventions import JOINTS, JointPositions
-from so101.utils.paths import FOLLOWER_URDF, LEADER_URDF, VIS_CONFIG_PATH, pretty
+from so101.description import RobotDescription
+from so101.utils.paths import VIS_CONFIG_PATH, pretty
 from so101.viz.config import VisualizationConfig
 from so101.viz.rerun_arm import ArmModel
 
@@ -27,15 +28,17 @@ MID_STANCE = {joint: 50.0 if joint == "gripper" else 0.0 for joint in JOINTS}
 
 def main() -> None:
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
-    if not FOLLOWER_URDF.exists():
-        sys.exit(f"No URDF found at {pretty(FOLLOWER_URDF)}. Fetch it with `uv run so101-fetch-urdfs`.")
+    description = RobotDescription.load()
+    if not description.follower_urdf.exists():
+        sys.exit(f"No URDF found at {pretty(description.follower_urdf)}. {description.missing_hint()}")
     warnings.filterwarnings("ignore", message=".*limit.*", category=UserWarning)
 
     vis = VisualizationConfig(VIS_CONFIG_PATH)
     rr.init("so101_urdf_view", spawn=True)
 
-    follower = ArmModel("follower", FOLLOWER_URDF)
-    leader = ArmModel("leader", LEADER_URDF) if LEADER_URDF.exists() else None
+    follower = ArmModel("follower", description.follower_urdf)
+    leader_urdf = description.leader_urdf
+    leader = ArmModel("leader", leader_urdf) if leader_urdf is not None and leader_urdf.exists() else None
 
     def draw() -> None:
         mid_stance = JointPositions.from_degrees(MID_STANCE, vis.joint_calibration()).radians

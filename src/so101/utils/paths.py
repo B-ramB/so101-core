@@ -6,6 +6,9 @@ this package gets its own `so101_config/`, so it is clear which URDFs and calibr
 
     so101_config/
         urdf/                URDFs + meshes, fetched by `so101-fetch-urdfs`
+        robots/<name>/       your own URDFs + meshes, imported by `so101-urdf import`
+        description.json     which follower / leader URDF and arm points are in use (`so101.description`)
+        kinematics.json      arm points checked against your URDF by `so101-urdf check` (when not the packaged ones)
         calibration/         lerobot calibration files
         visualization.json   camera pose and joint offsets
         safety.json          soft joint limits and step limits for SafeFollower (`so101.safety`)
@@ -45,18 +48,29 @@ CALIBRATION_DIR = SO101_HOME / "calibration"
 USB_CONFIG_DIR = SO101_HOME / "usb_configs"
 VIS_CONFIG_PATH = SO101_HOME / "visualization.json"
 SAFETY_CONFIG_PATH = SO101_HOME / "safety.json"
+DESCRIPTION_CONFIG_PATH = SO101_HOME / "description.json"
+# Your copy of the arm points, written by `so101-urdf check` when it records another URDF than the packaged points
+KINEMATICS_CONFIG_PATH = SO101_HOME / "kinematics.json"
 
 # Shipped with the package
 PACKAGE_DIR = Path(__file__).resolve().parent.parent  # src/so101, not src/so101/utils
 VIS_DEFAULTS_PATH = PACKAGE_DIR / "defaults" / "visualization.json"
 SAFETY_DEFAULTS_PATH = PACKAGE_DIR / "defaults" / "safety.json"
-# The arm points for the safety check; it names the URDF next to it (a copy of the follower URDF, no meshes)
+# Which URDFs are in use, relative to SO101_HOME (see so101.description)
+DESCRIPTION_DEFAULTS_PATH = PACKAGE_DIR / "defaults" / "description.json"
+# The arm points for the safety check
 KINEMATICS_DEFAULTS_PATH = PACKAGE_DIR / "defaults" / "kinematics.json"
+# The safety check's fallback when the stock follower URDF has not been fetched: a copy of it (its mesh files are not
+# shipped and never loaded)
+FALLBACK_URDF = PACKAGE_DIR / "defaults" / "so101.urdf"
 
-# Downloaded by `so101-fetch-urdfs`
+# Downloaded by `so101-fetch-urdfs`: the stock URDFs, the default description
 URDF_DIR = SO101_HOME / "urdf"
 FOLLOWER_URDF = URDF_DIR / "so101_new_calib.urdf"
 LEADER_URDF = URDF_DIR / "so101_leader_new_calib.urdf"
+
+# Imported by `so101-urdf import`, one folder per robot
+ROBOTS_DIR = SO101_HOME / "robots"
 
 # Generated from the follower URDF by `so101.sim.model.ensure_model()`
 MUJOCO_DIR = SO101_HOME / "mujoco"

@@ -4,6 +4,9 @@ Needs the `sim` extra and the URDFs: the tests use the so101_config/urdf of this
 `uv run so101-fetch-urdfs`) and are skipped when it is missing. The model is generated into a temp dir.
 """
 
+import json
+import os
+
 import numpy as np
 import pytest
 
@@ -11,7 +14,7 @@ from so101.conventions import GRIPPER_LOWER, GRIPPER_UPPER, JOINTS
 from so101.utils.paths import CONFIG_DIR_NAME, find_project_root
 
 mujoco = pytest.importorskip("mujoco")
-from so101.sim.model import HOME_QPOS, ROBOT_XML, ensure_model, home, load_model
+from so101.sim.model import HOME_QPOS, ROBOT_XML, SOURCE_JSON, ensure_model, home, load_model
 
 pytestmark = pytest.mark.sim
 
@@ -85,6 +88,25 @@ def test_regenerates_only_when_stale(model_dir):
     assert robot.stat().st_mtime_ns == before
     ensure_model(URDF, model_dir, force=True)
     assert robot.stat().st_mtime_ns > before
+
+
+def test_switching_to_another_urdf_regenerates_even_when_it_is_older(tmp_path):
+    """The model follows the URDF it was generated from (source.json), not just file times."""
+    other = tmp_path / "other.urdf"  # the same arm, its meshes referenced by absolute path
+    other.write_text(URDF.read_text().replace('filename="assets/', f'filename="{URDF.parent.resolve()}/assets/'))
+    os.utime(other, (0, 0))  # older than everything
+    dest = ensure_model(URDF, tmp_path / "mujoco")
+    before = (dest / ROBOT_XML).stat().st_mtime_ns
+    ensure_model(other, dest)
+    assert json.loads((dest / SOURCE_JSON).read_text())["urdf"] == str(other.resolve())
+    assert (dest / ROBOT_XML).stat().st_mtime_ns > before
+    load_model(ROBOT_XML, other, dest)  # compiles, meshes found
+
+
+def test_without_a_urdf_argument_it_uses_the_description(tmp_path):
+    """The test SO101_HOME has no URDFs: the stock description's URDF is missing, and the error says how to fetch it."""
+    with pytest.raises(FileNotFoundError, match="so101-fetch-urdfs"):
+        ensure_model(dest=tmp_path)
 
 
 def test_box_can_be_picked_up(scene):

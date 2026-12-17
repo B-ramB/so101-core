@@ -18,7 +18,7 @@ from so101.conventions import (
     VELOCITY_SUFFIX,
     rescale_gripper,
 )
-from so101.utils.paths import FOLLOWER_URDF, LEADER_URDF
+from so101.description import RobotDescription
 from so101.viz.config import VisualizationConfig, wrist_camera_rotation
 
 POSITION_SUFFIX = ".pos"
@@ -129,6 +129,7 @@ class Visualizer:
 
     vis: the joint mapping and wrist camera pose (so101_config/visualization.json); None loads it.
     show_urdf: draw the follower model, and with `leader_model` the leader model too when its URDF exists.
+    description: the URDFs to draw; None loads the ones in use (so101_config/description.json).
     camera_size: (width, height) of the wrist camera image; None without a camera.
     command_label: the name of the command series in the plots: "leader" in teleop, e.g. "policy" for a policy.
     app_id: the Rerun application id. spawn: open the Rerun viewer. save: also write the recording to this .rrd file.
@@ -151,6 +152,7 @@ class Visualizer:
         spawn: bool = True,
         save: Path | None = None,
         extra_views: Sequence[rrb.Container | rrb.View] = (),
+        description: RobotDescription | None = None,
     ):
         if not spawn and save is None:
             raise ValueError("Visualizer: nowhere to send the recording; pass spawn=True, save=<file.rrd>, or both")
@@ -175,9 +177,11 @@ class Visualizer:
 
         self.follower_model = self.leader_model = None
         if show_urdf:
-            self.follower_model = ArmModel("follower", FOLLOWER_URDF, self.recording)
-            if leader_model and LEADER_URDF.exists():
-                self.leader_model = ArmModel("leader", LEADER_URDF, self.recording)
+            description = description if description is not None else RobotDescription.load()
+            self.follower_model = ArmModel("follower", description.follower_urdf, self.recording)
+            leader = description.leader_urdf
+            if leader_model and leader is not None and leader.exists():
+                self.leader_model = ArmModel("leader", leader, self.recording)
         labels = {"command": command_label, "sent": "sent", "measured": "measured", "reported": "reported"}
         for joint in JOINTS:
             series = [f"{quantity}/{name}" for quantity in ("position", "velocity") for name in ("command", "sent")]
@@ -224,9 +228,7 @@ class Visualizer:
         if self.follower_model and self.camera_size:
             log_wrist_camera(self.vis.camera, *self.camera_size, recording=self.recording)
 
-    def log_step(
-        self, obs: Mapping, action: Mapping, sent: Mapping | None = None, t: float | None = None
-    ) -> None:
+    def log_step(self, obs: Mapping, action: Mapping, sent: Mapping | None = None, t: float | None = None) -> None:
         """Log one control step at time `t`. Joint values in model radians, keyed `"<joint>.pos"` as in lerobot.
 
         obs: the follower's observation: positions, plus velocities, efforts and the camera image when it has them.

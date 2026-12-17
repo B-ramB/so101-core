@@ -51,7 +51,8 @@ def record_rest_pose(follower, path: Path = SAFETY_CONFIG_PATH, wait: Callable[[
             "torque goes off."
         )
     limits = SafetyLimits.load(path)
-    if limits.workspace.arm_excess(ArmPoints().positions(stored)) > 0:
+    arm = ArmPoints()
+    if limits.workspace.arm_excess(arm.positions(stored), arm.points) > 0:
         print(
             "Warning: this pose is outside the workspace in safety.json (e.g. below z_min). SafeFollower holds\n"
             "the arm at the boundary and won't reach it; record a pose higher above the table."

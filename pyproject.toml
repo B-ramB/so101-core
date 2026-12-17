@@ -16,6 +16,7 @@ so101-setup = "so101.cli.setup:run"
 so101-teleop = "so101.cli.teleop:main"
 so101-view-urdf = "so101.cli.view_urdf:main"
 so101-fetch-urdfs = "so101.cli.fetch_urdfs:main"
+so101-urdf = "so101.cli.urdf:main"
 so101-sim = "so101.cli.sim:main"
 
 [project.optional-dependencies]

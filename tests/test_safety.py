@@ -11,7 +11,7 @@ from dataclasses import replace
 import pytest
 
 from so101.conventions import JOINTS
-from so101.kinematics import POINTS, ArmPoints
+from so101.kinematics import ArmPoints, load_arm
 from so101.robot import Follower
 from so101.safety import (
     SafeFollower,
@@ -214,6 +214,22 @@ def test_load_rejects_invalid_limits(tmp_path, user):
         SafetyLimits.load(path)
 
 
+def test_load_rejects_limits_outside_the_urdf_range(tmp_path):
+    path = tmp_path / "safety.json"
+    path.write_text(json.dumps({"joint_limits": {"elbow_flex": [-1.0, 1.8]}}))  # the URDF stops at 1.69
+    with pytest.raises(ValueError, match=r"safety\.json.*elbow_flex \[-1\.0, 1\.8\] reaches outside the range"):
+        SafetyLimits.load(path)
+
+
+def test_load_checks_the_ranges_of_the_given_arm(tmp_path):
+    arm = load_arm()
+    narrow = replace(arm, joint_ranges=arm.joint_ranges | {"gripper": (0.0, 0.5)})
+    path = tmp_path / "safety.json"
+    SafetyLimits.load(path, arm=arm)
+    with pytest.raises(ValueError, match="joint_limits.gripper"):
+        SafetyLimits.load(path, arm=narrow)
+
+
 def test_limits_reject_a_missing_joint():
     with pytest.raises(ValueError, match="missing"):
         SafetyLimits({"elbow_flex": (-1.0, 1.0)}, {joint: STEP for joint in JOINTS})
@@ -232,7 +248,25 @@ HOME = dict.fromkeys(JOINTS, 0.0)
 
 
 def lowest_point(q) -> float:
-    return min(p[2] - POINTS[name].radius for name, p in ArmPoints().positions(q).items())
+    arm = ArmPoints()
+    return min(p[2] - arm.points[name].radius for name, p in arm.positions(q).items())
+
+
+def test_arm_excess_uses_the_radii_of_the_given_points():
+    arm = ArmPoints()
+    positions = arm.positions(HOME)
+    fat = {name: replace(point, radius=1.0) for name, point in arm.points.items()}
+    floor = Workspace(z_min=0.0)
+    assert floor.arm_excess(positions) == floor.arm_excess(positions, arm.points) == 0.0
+    assert floor.arm_excess(positions, fat) > 0.0
+
+
+def test_leaves_workspace_uses_the_radii_of_the_given_arm():
+    stock = ArmPoints()
+    fat = ArmPoints(replace(stock.arm, points={n: replace(p, radius=1.0) for n, p in stock.points.items()}))
+    lower = HOME | {"elbow_flex": 0.3}  # the gripper goes down a little, still far above the table
+    assert not leaves_workspace(HOME, lower, Workspace(z_min=0.0), stock)
+    assert leaves_workspace(HOME, lower, Workspace(z_min=0.0), fat)
 
 
 def test_workspace_excess_and_contains():
@@ -486,7 +520,8 @@ def test_rest_goes_through_the_workspace_hold():
     assert not resting(fake, limits).rest(timeout_s=0.05, hz=FAST)
     arm = ArmPoints()
     for action in fake.sent:
-        assert limits.workspace.arm_excess(arm.positions(fake.position | {k[:-4]: v for k, v in action.items()})) == 0
+        q = fake.position | {k[:-4]: v for k, v in action.items()}
+        assert limits.workspace.arm_excess(arm.positions(q), arm.points) == 0
 
 
 def test_rest_stops_at_the_timeout_with_a_warning(caplog):

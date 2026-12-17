@@ -1,17 +1,21 @@
-"""so101.kinematics against the MuJoCo model generated from the same URDF.
+"""so101.kinematics against the MuJoCo model generated from the same URDF: `so101.sim.check`, the checks behind
+`uv run --extra sim so101-urdf check`, on the stock follower URDF of this checkout.
 
 Needs the `sim` extra and the URDFs, like test_sim_model.py; the model is generated into a temp dir.
 """
 
+import json
+import shutil
+
 import numpy as np
 import pytest
 
-from so101.conventions import JOINTS
-from so101.kinematics import POINTS, ArmPoints
-from so101.safety import SafetyLimits
-from so101.utils.paths import CONFIG_DIR_NAME, find_project_root
+from so101.description import RobotDescription
+from so101.kinematics import load_arm
+from so101.utils.paths import CONFIG_DIR_NAME, KINEMATICS_DEFAULTS_PATH, find_project_root
 
 mujoco = pytest.importorskip("mujoco")
+from so101.sim import check
 from so101.sim.model import ROBOT_XML, ensure_model, load_model
 
 pytestmark = pytest.mark.sim
@@ -20,77 +24,75 @@ URDF = find_project_root() / CONFIG_DIR_NAME / "urdf" / "so101_new_calib.urdf"
 
 
 @pytest.fixture(scope="module")
-def sim(tmp_path_factory):
+def stock():
     if not URDF.exists():
         pytest.skip(f"no URDF at {URDF}; run `uv run so101-fetch-urdfs`")
-    model = load_model(ROBOT_XML, URDF, ensure_model(URDF, tmp_path_factory.mktemp("mujoco")))
-    return model, mujoco.MjData(model)
+    return RobotDescription(URDF, None, KINEMATICS_DEFAULTS_PATH)
 
 
-def random_poses(n, seed=0):
-    rng = np.random.default_rng(seed)
-    limits = SafetyLimits.defaults().joint_limits
-    for _ in range(n):
-        yield {joint: rng.uniform(*limits[joint]) for joint in JOINTS}
+@pytest.fixture(scope="module")
+def results(stock, tmp_path_factory):
+    arm, results = check.run(stock, dest=tmp_path_factory.mktemp("mujoco"))
+    return arm, {result.name: result for result in results}
 
 
-def set_pose(model, data, q):
-    for joint, value in q.items():
-        data.qpos[model.joint(joint).qposadr[0]] = value
-    mujoco.mj_kinematics(model, data)
+@pytest.mark.parametrize("name", ["structure", "links", "points", "mesh points", "base", "joint limits"])
+def test_the_stock_urdf_passes(results, name):
+    _, by_name = results
+    assert by_name[name].ok, by_name[name].detail
 
 
-def test_link_frames_match_mujoco(sim):
-    model, data = sim
-    arm = ArmPoints()
-    for q in random_poses(50):
-        set_pose(model, data, q)
-        for link, frame in arm.link_frames(q).items():
-            body = data.body(link)
-            np.testing.assert_allclose(frame[:3, 3], body.xpos, rtol=0, atol=1e-5, err_msg=link)
-            np.testing.assert_allclose(frame[:3, :3], body.xmat.reshape(3, 3), rtol=0, atol=1e-4, err_msg=link)
+def test_the_packaged_urdf_is_the_fetched_one(results):
+    """The packaged fallback must stay an unchanged copy of the stock URDF: if this fails upstream changed it. Copy the
+    fetched file over so101/defaults/so101.urdf and update `checked` in so101/defaults/kinematics.json."""
+    arm, _ = results
+    assert arm.checked
 
 
-def test_points_match_mujoco(sim):
-    """Every point is its offset in its MuJoCo body, within 1 mm."""
-    model, data = sim
-    arm = ArmPoints()
-    for q in random_poses(50, seed=1):
-        set_pose(model, data, q)
-        for name, position in arm.positions(q).items():
-            point = POINTS[name]
-            body = data.body(point.link)
-            expected = body.xmat.reshape(3, 3) @ np.asarray(point.offset) + body.xpos
-            np.testing.assert_allclose(position, expected, rtol=0, atol=1e-3, err_msg=name)
-
-
-def test_the_jaw_tips_are_on_the_jaw_meshes(sim):
-    """The jaw-tip offsets are vertices of the jaws' visual meshes (within 1 mm), the lowest along the gripper."""
-    model, _ = sim
-    for name in ("fixed_jaw_tip", "moving_jaw_tip"):
-        point = POINTS[name]
-        body = model.body(point.link).id
-        nearest = np.inf
-        for geom in np.flatnonzero((model.geom_bodyid == body) & (model.geom_type == mujoco.mjtGeom.mjGEOM_MESH)):
-            mesh = model.geom_dataid[geom]
-            start, count = model.mesh_vertadr[mesh], model.mesh_vertnum[mesh]
-            rotation = np.zeros(9)
-            mujoco.mju_quat2Mat(rotation, model.geom_quat[geom])
-            vertices = model.mesh_vert[start : start + count] @ rotation.reshape(3, 3).T + model.geom_pos[geom]
-            nearest = min(nearest, np.linalg.norm(vertices - point.offset, axis=1).min())
-        assert nearest < 1e-3, name
-
-
-def test_base_sits_just_below_z_0(sim):
+def test_the_base_sits_just_below_z_0(results):
     """The workspace takes the table as z = 0. The URDF puts the bottom of the base 2.4 mm below that, so z = 0 is
     2.4 mm above a real table: a little extra clearance, never less (docs/safety.md)."""
-    model, data = sim
-    set_pose(model, data, dict.fromkeys(JOINTS, 0.0))
-    body = model.body("base_link").id
-    lowest = np.inf
-    for geom in np.flatnonzero((model.geom_bodyid == body) & (model.geom_type == mujoco.mjtGeom.mjGEOM_MESH)):
-        mesh = model.geom_dataid[geom]
-        start, count = model.mesh_vertadr[mesh], model.mesh_vertnum[mesh]
-        vertices = data.geom_xmat[geom].reshape(3, 3) @ model.mesh_vert[start : start + count].T
-        lowest = min(lowest, (vertices.T + data.geom_xpos[geom])[:, 2].min())
-    assert lowest == pytest.approx(-0.0024, abs=2e-4)
+    _, by_name = results
+    assert "z = -2.4 mm" in by_name["base"].detail
+
+
+def test_the_suggested_offsets_are_near_the_measured_jaw_tips(stock, tmp_path):
+    """For another gripper, `check` suggests the vertex farthest in the old offset's direction; on the stock jaws that
+    lands within a few mm of the measured tips."""
+    arm = load_arm(stock.kinematics, stock.follower_urdf)
+    model = load_model(ROBOT_XML, URDF, ensure_model(URDF, tmp_path))
+    for name in ("fixed_jaw_tip", "moving_jaw_tip"):
+        point = arm.points[name]
+        suggestion = check.suggest_offset(check.mesh_vertices(model, point.link), point.offset)
+        assert np.linalg.norm(suggestion - point.offset) < 0.003, name
+
+
+def test_a_moved_jaw_tip_fails_with_a_suggestion(stock, tmp_path):
+    data = json.loads(KINEMATICS_DEFAULTS_PATH.read_text())
+    data["points"]["fixed_jaw_tip"]["offset"] = [0.0, 0.0, -0.13]  # 2.5 cm past the jaw
+    points = tmp_path / "kinematics.json"
+    points.write_text(json.dumps(data))
+    _, results = check.run(RobotDescription(URDF, None, points), dest=tmp_path / "mujoco")
+    mesh = next(result for result in results if result.name == "mesh points")
+    assert not mesh.ok
+    assert "fixed_jaw_tip" in mesh.detail and "offset [" in mesh.detail
+
+
+def test_record_writes_the_fingerprint_to_a_copy_of_the_packaged_points(stock, tmp_path, monkeypatch):
+    """A changed URDF (here: the stock one with a comment added) is recorded in so101_config/kinematics.json, and
+    description.json is pointed at that copy; the packaged file is never written."""
+    changed = tmp_path / "urdf" / "arm.urdf"
+    changed.parent.mkdir()
+    changed.write_text(URDF.read_text() + "<!-- changed -->\n")
+    shutil.copytree(URDF.parent / "assets", changed.parent / "assets")
+    description = RobotDescription(changed, None, KINEMATICS_DEFAULTS_PATH)
+    packaged = KINEMATICS_DEFAULTS_PATH.read_text()
+    arm, results = check.run(description, dest=tmp_path / "mujoco")
+    assert all(result.ok for result in results) and not arm.checked
+
+    written = check.record(description, arm, path=tmp_path / "kinematics.json")
+    assert written == tmp_path / "kinematics.json"
+    assert KINEMATICS_DEFAULTS_PATH.read_text() == packaged
+    assert RobotDescription.load().kinematics == written
+    assert load_arm(written, changed).checked
+    assert check.record(RobotDescription.load(), load_arm(written, changed)) is None  # already recorded

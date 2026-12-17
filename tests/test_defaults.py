@@ -2,6 +2,7 @@ import json
 from importlib.resources import files
 
 from so101.conventions import JOINTS
+from so101.kinematics import load_arm
 
 
 def load_default_visualization() -> dict:
@@ -20,17 +21,6 @@ def test_visualization_defaults_cover_every_joint():
         assert isinstance(joints[name]["invert"], bool)
 
 
-# The follower URDF's joint ranges in radians (so101_new_calib.urdf, the same as the MuJoCo ctrlrange).
-URDF_RANGES = {
-    "shoulder_pan": (-1.91986, 1.91986),
-    "shoulder_lift": (-1.74533, 1.74533),
-    "elbow_flex": (-1.69, 1.69),
-    "wrist_flex": (-1.65806, 1.65806),
-    "wrist_roll": (-2.74385, 2.84121),
-    "gripper": (-0.174533, 1.74533),
-}
-
-
 def load_default_safety() -> dict:
     return json.loads(files("so101").joinpath("defaults/safety.json").read_text())
 
@@ -42,8 +32,10 @@ def test_safety_defaults_cover_every_joint():
 
 
 def test_safety_defaults_lie_inside_the_model_range():
+    """Strictly inside the stock follower URDF's joint ranges (the MuJoCo ctrlrange), with room to spare."""
+    ranges = load_arm().joint_ranges
     for joint, (lower, upper) in load_default_safety()["joint_limits"].items():
-        urdf_lower, urdf_upper = URDF_RANGES[joint]
+        urdf_lower, urdf_upper = ranges[joint]
         assert urdf_lower < lower < upper < urdf_upper, joint
 
 

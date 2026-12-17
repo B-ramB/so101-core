@@ -16,7 +16,7 @@ follower first moves to the `rest_pose` in safety.json, then its torque goes off
 
 Rerun shows:
   - the follower and leader URDF models moving with the arms (the follower model shows the sim state with --sim; the
-    URDFs must be in so101_config/urdf, fetch them with `uv run so101-fetch-urdfs`)
+    URDFs in use, see so101_config/description.json; fetch the stock ones with `uv run so101-fetch-urdfs`)
   - the wrist camera as a frustum attached to the follower gripper, with the live image projected in it
   - the joint positions in radians (leader action vs. follower observation) as time series
 
@@ -39,10 +39,11 @@ import time
 import warnings
 
 from so101.config import load_config
+from so101.description import RobotDescription
 from so101.hardware.devices import make_follower_device, make_leader_device
 from so101.robot import Follower, Leader
 from so101.safety import SafeFollower
-from so101.utils.paths import FOLLOWER_URDF, SAFETY_CONFIG_PATH, VIS_CONFIG_PATH, pretty
+from so101.utils.paths import SAFETY_CONFIG_PATH, VIS_CONFIG_PATH, pretty
 from so101.viz.config import VisualizationConfig
 
 
@@ -133,12 +134,16 @@ def main() -> None:
     if not args.no_rerun:
         from so101.viz.rerun_arm import Visualizer
 
-        show_urdf = not args.no_urdf and FOLLOWER_URDF.exists()
+        description = RobotDescription.load()
+        show_urdf = not args.no_urdf and description.follower_urdf.exists()
         if not args.no_urdf and not show_urdf:
-            print(f"No URDF found at {pretty(FOLLOWER_URDF)} (run `uv run so101-fetch-urdfs`). Showing data only.")
+            print(
+                f"No URDF found at {pretty(description.follower_urdf)} ({description.missing_hint()}) "
+                "Showing data only."
+            )
         # Joint values outside the URDF limits are clamped; don't spam a warning every frame.
         warnings.filterwarnings("ignore", message=".*limit.*", category=UserWarning)
-        visualizer = Visualizer(vis, show_urdf, camera_size)
+        visualizer = Visualizer(vis, show_urdf, camera_size, description=description)
         print(f"Edit {pretty(VIS_CONFIG_PATH)} while running to adjust the camera pose and joint offsets.")
     else:
         print("Rerun visualization is off (--no-rerun).")
