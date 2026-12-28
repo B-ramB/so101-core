@@ -62,7 +62,7 @@ wrist camera, in three tabs:
 How to read them:
 
 - **command vs sent**: where `SafeFollower` changed a command: clamped to a soft limit, cut to `max_step` per command
-  (with the defaults, 0.17 rad × 30 Hz = 5.1 rad/s), or held at the workspace boundary.
+  (with the defaults, 0.17 rad × 30 Hz = 5.1 rad/s), or changed to stay inside the workspace.
 - **sent vs measured**: how the arm follows: lag, overshoot, a joint that stalls. In the sim a joint that can't keep
   up shows its effort at the actuator limit (±2.94 N·m).
 - **measured vs reported velocity**: they answer different questions. The measured one is a finite difference: the

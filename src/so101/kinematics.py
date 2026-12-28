@@ -253,6 +253,8 @@ class ArmPoints:
         # For each joint of `JOINTS`: the link it turns, and which points move with it
         turns = {joint: child for joint, _, child, _ in arm.chain}
         self._turned_links = [turns[joint] for joint in JOINTS]
+        self._tip_link = arm.chain[-1][2]
+        self._moves_tip = np.array([joint in moved_by[self._tip_link] for joint in JOINTS])
         self._moved = np.array([[joint in moved_by[p.link] for joint in JOINTS] for p in arm.points.values()], dtype=bool)
 
     def link_frames(self, q: Mapping[str, float]) -> dict[str, np.ndarray]:
@@ -285,9 +287,31 @@ class ArmPoints:
         per radian of `JOINTS[j]`. Every joint turns about the z axis of the link it moves, so that is the axis crossed
         with the vector from the joint to the point, and zero for the points the joint does not move.
         """
+        positions, derivatives, _, _ = self._linearize(q)
+        return positions, derivatives
+
+    def tip_jacobian(self, q: Mapping[str, float], lever: float) -> tuple[np.ndarray, ...]:
+        """`jacobian(q)`, plus the pose of the gripper tip as 9 numbers in metres and their derivatives (9, joints).
+
+        The 9 numbers are the position of the gripper frame, and its x and z axes times `lever`. The distance between
+        two of these vectors is the distance between the tips, plus `lever` metres per radian (for small angles) of
+        difference in orientation. It is smooth everywhere, unlike an angle.
+        """
+        positions, derivatives, axes, frames = self._linearize(q)
+        tip = frames[self._tip_link]
+        arms = np.array([lever * tip[:3, 0], lever * tip[:3, 2]])
+        pose = np.concatenate([tip[:3, 3], arms.ravel()])
+        turned = np.array([frames[link][:3, 3] for link in self._turned_links])
+        moved = np.array([np.cross(axes, tip[:3, 3] - turned), np.cross(axes, arms[0]), np.cross(axes, arms[1])])
+        moved[:, ~self._moves_tip] = 0.0
+        return positions, derivatives, pose, moved.transpose(0, 2, 1).reshape(9, -1)
+
+    def _linearize(self, q: Mapping[str, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+        """The points, their derivatives, the axis of every joint (joints, 3) and the link frames."""
         frames = self.link_frames(q)
         positions = self._positions(frames)
         turned = np.array([frames[link] for link in self._turned_links])
         axes, origins = turned[:, :3, 2], turned[:, :3, 3]
         per_joint = np.cross(axes[None], positions[:, None] - origins[None])  # (points, joints, 3)
-        return positions, np.where(self._moved[..., None], per_joint, 0.0).transpose(0, 2, 1)
+        derivatives = np.where(self._moved[..., None], per_joint, 0.0).transpose(0, 2, 1)
+        return positions, derivatives, axes, frames

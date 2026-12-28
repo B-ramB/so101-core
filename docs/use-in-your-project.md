@@ -74,7 +74,8 @@ It returns the follower, not connected yet. Use it as a context manager: `with` 
 What you get is a `so101.robot.Follower`: `get_observation()` returns `{"shoulder_pan.pos": ..., ..., "gripper.pos":
 ...}` in **model radians**, and `send_action()` takes the same keys; a partial action only moves the joints it names.
 The `SafeFollower` also tells you what it changed: `arm.last_clipped` maps `"<joint>.pos"` to `(requested, sent)`,
-and `arm.last_held` is True when a command was held at the workspace boundary. See [safety.md](safety.md).
+and `arm.last_held` is True when the workspace changed the last command (the arm slides along its edge). See
+[safety.md](safety.md).
 
 ## From the sim to the real arm
 

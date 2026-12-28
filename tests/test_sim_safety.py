@@ -120,6 +120,30 @@ def test_the_table_stops_the_gripper_just_above_it(model_dir):
         robot.disconnect(rest=False)
 
 
+def test_the_sim_arm_follows_along_the_table_and_the_gripper_works(model_dir):
+    """The leader drags 12 cm sideways with its tip below the table; the arm follows above it and still grips."""
+    arm = ArmPoints()
+    above = dict(zip(JOINTS, (0.0, 0.24, -0.13, 1.46, 0.0, 0.3), strict=True))
+    pressed = above | {"shoulder_lift": 0.47, "elbow_flex": 0.15, "wrist_flex": 0.95}
+    pan = 0.55  # about 12 cm at this reach
+    path = [above] * 20 + [pressed] * 10 + [pressed | {"shoulder_pan": pan * i / 30} for i in range(31)]
+    path += [pressed | {"shoulder_pan": pan, "gripper": 0.0}] * CONTROL_HZ
+    robot = make_robot(model_dir, DEFAULTS)
+    robot.connect()
+    try:
+        for q in path:
+            robot.send_action({f"{joint}.pos": value for joint, value in q.items()})
+            assert DEFAULTS.workspace.arm_excess(arm.positions(robot._goal), arm.points) <= 1e-9
+        assert robot.last_held
+        obs = robot.get_observation()
+        leader, follower = arm.positions(path[-1])["gripper_frame"], arm.positions(obs)["gripper_frame"]
+        assert leader[2] < 0.0 < follower[2]
+        assert np.linalg.norm(leader[:2] - follower[:2]) < 0.015
+        assert obs["gripper.pos"] == pytest.approx(0.0, abs=0.05)
+    finally:
+        robot.disconnect(rest=False)
+
+
 FAR_POSES = [
     {
         "shoulder_pan": 1.5,

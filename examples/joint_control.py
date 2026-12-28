@@ -103,7 +103,7 @@ def run(arm, args: argparse.Namespace, visualizer=None) -> None:
             time.sleep(max(1 / args.hz - (time.perf_counter() - start), 0.0))
 
         print(f"\nThe safety layer limited {limited} of {steps} commands", end="")
-        print(f", {held} of them held at the workspace boundary." if held else ".")
+        print(f", {held} of them changed at the edge of the workspace." if held else ".")
         for key, (requested, sent) in worst.items():
             print(f"  {key}: largest cut {requested:.3f} -> {sent:.3f} rad")
         print(f"{JOINT} is now at {arm.get_observation()[JOINT]:.3f} rad. Moving to the rest pose, then disconnecting.")
