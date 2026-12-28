@@ -33,6 +33,8 @@ from numbers import Real
 from pathlib import Path
 from typing import Any, Self
 
+import numpy as np
+
 from so101.conventions import JOINTS
 from so101.kinematics import Arm, ArmPoint, ArmPoints, active_arm
 from so101.utils.paths import SAFETY_CONFIG_PATH, SAFETY_DEFAULTS_PATH, pretty
@@ -40,7 +42,7 @@ from so101.viz.config import ensure_user_config, merge_defaults
 
 SUFFIX = ".pos"
 WARN_INTERVAL_S = 1.0
-# m: how much "further outside the workspace" still counts as no worse. The URDF's rounded angles (3.14159 for pi) tilt
+# m per checked point: how much "further outside the workspace" still counts as no worse. The URDF's rounded angles (3.14159 for pi) tilt
 # the axes a little, so e.g. panning under the table changes the excess by ~0.2 µm.
 WORKSPACE_TOLERANCE = 1e-6
 # Commands per second while moving to the rest pose. With the default max_step of 0.17 rad that is at most ~1.7 rad/s
@@ -132,7 +134,23 @@ class Workspace:
         points: the arm's points, for their radii (`ArmPoints.points`); defaults to those of the arm in use.
         """
         points = points if points is not None else active_arm().points
-        return sum(self.excess(position, points[name].radius) for name, position in positions.items())
+        if not positions:
+            return 0.0
+        xyz = np.array(list(positions.values()), dtype=float)
+        radii = np.array([points[name].radius for name in positions])
+        x, y, z = xyz.T
+        total = 0.0
+        for values, lower, upper in (
+            (x, self.x_min, self.x_max),
+            (y, self.y_min, self.y_max),
+            (z, self.z_min, self.z_max),
+            (np.hypot(x, y), self.r_min, self.r_max),
+        ):
+            if lower is not None:
+                total += float(np.maximum(lower - (values - radii), 0.0).sum())
+            if upper is not None:
+                total += float(np.maximum(values + radii - upper, 0.0).sum())
+        return total
 
     def tightened(self, other: "Workspace | None") -> "Workspace":
         """The intersection of this workspace and `other`: every bound is the stricter of the two.
@@ -167,7 +185,8 @@ def leaves_workspace(
     after = workspace.arm_excess(arm.positions(requested), arm.points)
     if after == 0.0:
         return False
-    return after > workspace.arm_excess(arm.positions(previous), arm.points) + WORKSPACE_TOLERANCE
+    tolerance = WORKSPACE_TOLERANCE * len(arm.points)  # the excess is summed over the points
+    return after > workspace.arm_excess(arm.positions(previous), arm.points) + tolerance
 
 
 @dataclass(frozen=True)

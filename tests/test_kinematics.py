@@ -51,7 +51,46 @@ def test_the_gripper_joint_moves_only_the_moving_jaw():
     closed, opened = arm.positions(HOME), arm.positions(HOME | {"gripper": 1.5})
     for name in arm.points:
         moved = not np.allclose(closed[name], opened[name])
-        assert moved == (name == "moving_jaw_tip"), name
+        assert moved == (arm.points[name].link == "moving_jaw_so101_v1_link"), name
+
+
+def random_poses(n, seed=0):
+    rng = np.random.default_rng(seed)
+    ranges = load_arm().joint_ranges
+    return [{joint: rng.uniform(*ranges[joint]) for joint in JOINTS} for _ in range(n)]
+
+
+def test_the_array_and_the_dict_have_the_same_positions():
+    arm = ArmPoints()
+    for q in random_poses(5):
+        array, _ = arm.jacobian(q)
+        np.testing.assert_array_equal(array, arm.position_array(q))
+        assert list(arm.positions(q)) == list(arm.names)
+        np.testing.assert_array_equal(array, list(arm.positions(q).values()))
+
+
+def test_the_derivatives_match_a_numeric_check():
+    arm, step = ArmPoints(), 1e-6
+    for q in random_poses(20):
+        _, derivatives = arm.jacobian(q)
+        assert derivatives.shape == (len(arm.points), 3, len(JOINTS))
+        for j, joint in enumerate(JOINTS):
+            up, down = arm.position_array(q | {joint: q[joint] + step}), arm.position_array(q | {joint: q[joint] - step})
+            np.testing.assert_allclose(derivatives[:, :, j], (up - down) / (2 * step), rtol=0, atol=1e-8, err_msg=joint)
+
+
+def test_fingertips_are_the_points_near_a_jaw_tip():
+    arm = ArmPoints()
+    tips = {name for name, point in arm.points.items() if point.fingertip}
+    assert {"fixed_jaw_tip", "moving_jaw_tip", "gripper_frame"} <= tips
+    assert not {"elbow", "wrist"} & tips
+    np.testing.assert_array_equal(arm.fingertips, [name in tips for name in arm.names])
+    home = arm.positions(HOME)
+    fixed = ("gripper_link", "gripper_frame_link")  # one rigid part
+    for name, point in arm.points.items():
+        tip = "fixed_jaw_tip" if point.link in fixed else "moving_jaw_tip"
+        if point.link in (*fixed, "moving_jaw_so101_v1_link"):
+            assert (np.linalg.norm(home[name] - home[tip]) <= 0.03) == (name in tips), name
 
 
 def test_observation_keys_work():

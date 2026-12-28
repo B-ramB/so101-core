@@ -101,14 +101,17 @@ switches to it (`--no-use` to only import). The follower URDF must have the SO-1
 `<limit>`, as a chain from `base_link`, plus the fixed `gripper_frame_joint`. Link lengths, meshes and joint ranges
 can differ: an arm with longer links works, with the safety checks computing its points from its own URDF.
 
-The safety layer's arm points (the elbow, wrist, gripper frame and jaw tips, see [safety.md](safety.md)) sit on the
-links, and the jaw tips were measured on the stock jaw meshes. kinematics.json records the URDF they were checked
-against. With any other URDF the points are still used, but the safety checks print a warning until
+The safety layer's arm points (the elbow, the wrist and points around the gripper, see [safety.md](safety.md)) sit on
+the links, and the gripper's points were measured on the stock gripper meshes. kinematics.json records the URDF they
+were checked against. With any other URDF the points are still used, but the safety checks print a warning until
 `uv run --extra sim so101-urdf check` passes. That command builds the MuJoCo model from the URDF and checks the
-forward kinematics, that the jaw tips are on the jaw meshes (and suggests new offsets when they are not), that the
-base does not sit above z = 0, and that the joint limits in `safety.json` lie inside the URDF's joint ranges. Then it
-records the URDF in your copy of the points (`so101_config/robots/<name>/kinematics.json`, or
-`so101_config/kinematics.json` for the stock description). Edit that copy to move a point or change its radius.
+forward kinematics, that the gripper's points are on its meshes and that no part of the gripper sticks out more than 6
+mm past them (and suggests offsets when that fails), that the base does not sit above z = 0, and that the joint limits
+in `safety.json` lie inside the URDF's joint ranges. Then it records the URDF in your copy of the points
+(`so101_config/robots/<name>/kinematics.json`, or `so101_config/kinematics.json` for the stock description). Edit that
+copy to move a point or change its radius. A copy made with so101 0.3.0 or older has only five points: add the
+`gripper_*` and `moving_jaw_*` points from `so101/defaults/kinematics.json` to it, or import the robot again with
+`--force`.
 
 ## Teleoperate: `so101-teleop`
 

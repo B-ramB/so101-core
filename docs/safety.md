@@ -112,12 +112,23 @@ inside the URDF's joint ranges; `SafetyLimits.load()` raises otherwise.
 | `wrist` | wrist_flex axis | 3 cm (servo housing) |
 | `gripper_frame` | the URDF's gripper-tip frame | 0 |
 | `fixed_jaw_tip`, `moving_jaw_tip` | the ends of the two jaws (the moving one follows the gripper joint) | 0 |
+| `gripper_1` … `gripper_13` | around the gripper body and the fixed jaw, on its collision meshes | 0 |
+| `moving_jaw_1` … `moving_jaw_9` | around the moving jaw, on its collision mesh | 0 |
 
-A point passes when the sphere of its radius fits inside the workspace. These are points, not the full arm shape: of
-13,883 random poses (within the default soft limits) that pass `z_min = 0.01`, all but 5 kept every collision mesh
-above the table, and those 5 dipped at most 5 mm below it (the side of the gripper body). Keep `z_min` at 0.01 or more. Two more margins are on your
-side: the URDF puts the bottom of the base 2.4 mm below z = 0, so z = 0 is 2.4 mm above a real table, and the targets
-are checked, so a servo's overshoot (above) comes on top.
+The points within 3 cm of a jaw tip, on the same rigid part, are the **fingertips** (`ArmPoint.fingertip`): the two jaw
+tips, `gripper_frame`, `gripper_13` and `moving_jaw_7` to `moving_jaw_9`.
+
+A point passes when the sphere of its radius fits inside the workspace. These are points, not the full arm shape, but
+no part of the gripper sticks out more than 4 mm past them, in any direction and at any opening. Of 13,935 random poses
+(within the default soft limits) that pass `z_min = 0.01`, none had a collision mesh lower than 8 mm above z = 0, so the
+gripper can't touch the table while every point is above `z_min`. Keep `z_min` at 0.01 or more.
+
+The upper arm and the servos at the elbow and wrist are only covered by the two 3 cm spheres. That is enough for the
+table and for `r_max`, but against a side or top limit (`x`, `y`, `z_max`) they can stick out up to about 2 cm in some
+folded poses. Put those limits 2 cm before a real wall.
+
+Two more margins are on your side: the URDF puts the bottom of the base 2.4 mm below z = 0, so z = 0 is 2.4 mm above a
+real table, and the targets are checked, so a servo's overshoot (above) comes on top.
 
 **Setting it for your setup.** Measure the height of anything under the arm's reach relative to the table the base
 stands on (a mat, a fixture), add a margin, and set `z_min`. Use `x_min` / `y_min` / `y_max` for a wall or a
