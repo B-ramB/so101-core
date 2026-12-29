@@ -17,6 +17,7 @@ def test_entry_points_are_installed():
         "so101-fetch-urdfs",
         "so101-urdf",
         "so101-sim",
+        "so101-measure-table",
     }
 
 

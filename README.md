@@ -8,6 +8,7 @@ units and safety layer.
 | Command | What it does |
 |---|---|
 | `uv run so101-setup` | Detect ports and camera, calibrate the arms, record the follower's rest pose, write the config (offers to fetch the URDFs); `--rest-pose` records only the rest pose |
+| `uv run so101-measure-table` | Tap the table with the follower to measure its height, and store it as `z_min` (`--sim` to try it in the MuJoCo sim) |
 | `uv run so101-fetch-urdfs` | Download or update the SO-101 URDFs and meshes |
 | `uv run so101-urdf` | Use your own URDFs: `show`, `import <urdf> --name <name>`, `use <name>\|stock`, `check` (needs `--extra sim`) |
 | `uv run so101-view-urdf` | Show the URDF models in Rerun in the calibration mid stance, to align `visualization.json` (no arm needed) |

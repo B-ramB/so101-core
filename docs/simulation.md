@@ -34,7 +34,8 @@ shows the collision shapes.
 so101_config/mujoco/
 ├── so101.xml       the arm (generated from the follower URDF in use, by default so101_config/urdf/so101_new_calib.urdf)
 ├── source.json     which URDF so101.xml was generated from (path and sha256)
-└── scene_box.xml   floor, light and a box; includes so101.xml (copied from src/so101/sim/scenes/)
+├── scene_box.xml   floor, light and a box; includes so101.xml (copied from src/so101/sim/scenes/)
+└── scene_table.xml floor and light only, for so101-measure-table --sim
 ```
 
 The follower URDF is the one in `so101_config/description.json` (the stock one unless you switched with
