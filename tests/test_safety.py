@@ -512,8 +512,8 @@ def random_pose_inside(rng, workspace):
     return q
 
 
-def sliding(start, workspace=TABLE, mode="slide", **options):
-    limits = replace(DEFAULTS, workspace=workspace, workspace_limit=WorkspaceLimit(mode))
+def sliding(start, workspace=TABLE, mode="slide", touch_depth=0.0, **options):
+    limits = replace(DEFAULTS, workspace=workspace, workspace_limit=WorkspaceLimit(mode, touch_depth=touch_depth))
     fake = FakeFollower(start=start)
     robot = SafeFollower(fake, limits, **options)
     robot.connect()
@@ -711,7 +711,7 @@ def test_near_the_edge_the_joints_are_slow_but_moving_away_is_not():
 
 
 def test_the_brake_is_off_by_default_and_at_0():
-    limits = replace(DEFAULTS, workspace_limit=WorkspaceLimit("slide", 0.0))
+    limits = replace(DEFAULTS, workspace_limit=WorkspaceLimit("slide", 0.0, touch_depth=0.0))
     robots = [SafeFollower(FakeFollower(start=ABOVE), limits, brake=True), sliding(ABOVE)[0]]
     for robot in robots:
         robot.connect()
@@ -732,17 +732,78 @@ def test_a_search_that_runs_out_of_time_searches_a_smaller_step_next(monkeypatch
     assert slider._reach == 1 / 4
 
 
+# --- The touch: the fingertips may go a little past a bound ---------------------------------------------------------
+
+TOUCH_DEPTH, TOUCH_SPEED = 0.01, 0.02
+
+
+@pytest.mark.parametrize("hz", [30, 60])
+@pytest.mark.parametrize("name", WORKSPACES)
+def test_only_the_fingertips_go_past_a_bound_and_slowly(name, hz):
+    rng, workspace, tips = random.Random(7), WORKSPACES[name], ArmPoints().fingertips
+    past = 0
+    for _ in range(3):
+        robot, fake = sliding(random_pose_inside(rng, workspace), workspace, touch_depth=TOUCH_DEPTH, brake=True, control_hz=hz)
+        for request in (keyed(random_pose(rng)), keyed(PRESSED)):
+            for _ in range(4 * hz):
+                before = -room(fake.position, workspace)
+                robot.send_action(request)
+                after = -room(fake.position, workspace)
+                assert after[:, ~tips].max() <= 1e-6
+                assert after.max() <= TOUCH_DEPTH + 1e-6
+                deeper = after - np.maximum(before, 0)
+                assert deeper[after > 0].max(initial=0.0) <= TOUCH_SPEED / hz + 1e-6
+                past += after.max() > 1e-4
+    assert past
+
+
+def test_the_touch_is_off_without_the_brake_and_with_hold():
+    for options in ({}, {"brake": True, "mode": "hold"}):
+        robot, fake = sliding(ABOVE, touch_depth=TOUCH_DEPTH, **options)
+        for _ in range(60):
+            robot.send_action(keyed(PRESSED))
+        assert lowest_point(fake.position) >= TABLE.z_min - 1e-6
+
+
+def test_moving_fast_along_the_table_brings_the_fingertips_back_up():
+    robot, fake = sliding(ABOVE, touch_depth=TOUCH_DEPTH, brake=True)
+    for _ in range(90):
+        robot.send_action(keyed(PRESSED))
+    assert lowest_point(fake.position) == pytest.approx(TABLE.z_min - TOUCH_DEPTH, abs=1e-4)
+    for i in range(20):  # about 30 cm/s
+        robot.send_action(keyed(PRESSED | {"shoulder_pan": 0.04 * (i + 1)}))
+        if i >= 8:
+            assert lowest_point(fake.position) >= TABLE.z_min - 1e-6
+    for _ in range(60):
+        robot.send_action(keyed(PRESSED | {"shoulder_pan": 0.8}))
+    assert lowest_point(fake.position) == pytest.approx(TABLE.z_min - TOUCH_DEPTH, abs=1e-4)
+
+
+def test_near_the_table_the_gripper_closes_slowly_before_the_arm_is_lifted():
+    robot, fake = sliding(ABOVE | {"gripper": 0.8}, touch_depth=TOUCH_DEPTH, brake=True)
+    pressed = PRESSED | {"gripper": 0.8}
+    for _ in range(90):
+        robot.send_action(keyed(pressed))
+    height, before = tip(fake.position)[2], fake.position["gripper"]
+    robot.send_action(keyed(pressed | {"gripper": 0.0}))
+    assert 0 < before - fake.position["gripper"] <= 1 / 30 + 1e-6
+    assert tip(fake.position)[2] == pytest.approx(height, abs=2e-4)
+    for _ in range(120):
+        robot.send_action(keyed(pressed | {"gripper": 0.0}))
+    assert fake.position["gripper"] == pytest.approx(0.0, abs=1e-3)
+
+
 def test_load_reads_the_workspace_limit(tmp_path):
     path = tmp_path / "safety.json"
     path.write_text(json.dumps({"workspace_limit": {"mode": "hold"}}))
     assert SafetyLimits.load(path).workspace_limit == WorkspaceLimit("hold")
     path.write_text(json.dumps({"workspace": {"z_min": 0.02}}))  # written before the setting existed
     assert SafetyLimits.load(path).workspace_limit == WorkspaceLimit("slide", 0.15)
-    path.write_text(json.dumps({"workspace_limit": {"brake": 0}}))
-    assert SafetyLimits.load(path).workspace_limit == WorkspaceLimit("slide", 0.0)
+    path.write_text(json.dumps({"workspace_limit": {"brake": 0, "touch_depth": 0}}))
+    assert SafetyLimits.load(path).workspace_limit == WorkspaceLimit("slide", 0.0, 0.0, 0.02)
 
 
-@pytest.mark.parametrize("value", [{"mode": "bounce"}, {"mode": None}, {"speed": 1.0}, {"brake": 1}, {"brake": -0.1}, {"brake": "on"}, {"brake": True}])
+@pytest.mark.parametrize("value", [{"mode": "bounce"}, {"mode": None}, {"speed": 1.0}, {"brake": 1}, {"brake": -0.1}, {"brake": "on"}, {"brake": True}, {"touch_depth": -0.01}, {"touch_depth": None}, {"touch_speed": 0}])
 def test_load_rejects_an_invalid_workspace_limit(tmp_path, value):
     path = tmp_path / "safety.json"
     path.write_text(json.dumps({"workspace_limit": value}))

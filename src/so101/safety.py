@@ -3,7 +3,7 @@
 `SafeFollower` wraps any `so101.robot.Follower` (`RealFollower`, `MujocoFollower`) and is a `Follower` itself. On each
 `send_action` it validates the whole action, clamps every joint to its soft limits, limits the change per command, keeps
 the arm inside the Cartesian workspace (e.g. above the table) by sliding along its edge, and only then forwards it. With
-`brake=True` it also slows the arm down near that edge.
+`brake=True` it also slows the arm down near that edge, and lets the fingertips go a little past it, slowly.
 Joint values are model radians, the so101 standard (see docs/units-and-joints.md).
 
     with SafeFollower(MujocoFollower(viewer=True)) as robot:
@@ -66,6 +66,14 @@ BRAKE_HZ = 30.0  # the command rate `WorkspaceLimit.brake` is given for; it is s
 BRAKE_JOINT_SPEED = 1.0
 BRAKE_JOINT_GAIN = 30.0
 BRAKE_AWAY = 0.3
+# Past a bound the fingertips press slowly or not at all: along it at TOUCH_SLOW (m/s) or less they may go the whole
+# `touch_depth` past it, from TOUCH_FAST none of it. They come back at TOUCH_RETREAT (m/s), and may go in again when the
+# speed along the bound has been low for a while: the highest one is forgotten with a time constant of TOUCH_CALM (s).
+TOUCH_SLOW = 0.05
+TOUCH_FAST = 0.10
+TOUCH_RETREAT = 0.10
+TOUCH_CALM = 0.15
+TOUCH_CLOSED = 1e-3  # rad per command: closing less than this is stuck, so the arm is lifted
 SETTLED = 2e-3  # rad per command: the arm has stopped
 # When the arm has settled more than DETOUR_DISTANCE (m) from the request, it looks for a place at most DETOUR_GAIN
 # times as far away. It looks again when an arm joint of the request has moved by more than DETOUR_MOVED (rad).
@@ -224,18 +232,29 @@ class WorkspaceLimit:
         every joint in the action.
     brake: with "slide", how much of the distance between a checked point and a bound one command may take away, at
         `BRAKE_HZ` commands per second: 0.15 is 15 %. So the arm slows down gradually towards the edge. 0 turns it off.
-        `SafeFollower` only brakes with `brake=True`, as `so101-teleop` and `make_follower` create it.
+    touch_depth: with "slide", how far (m) the fingertips (`ArmPoint.fingertip`) may go past a bound, e.g. to pick up
+        something flat. All other points stop at the bound. 0 turns it off. So put each bound this far before a surface.
+    touch_speed: how fast (m/s) the fingertips may move towards the limit in that last part.
+
+    `SafeFollower` only brakes and touches with `brake=True`, as `so101-teleop` and `make_follower` create it.
     """
 
     mode: str = "slide"
     brake: float = 0.15
+    touch_depth: float = 0.01
+    touch_speed: float = 0.02
 
     def __post_init__(self):
         if self.mode not in WORKSPACE_MODES:
             raise ValueError(f"workspace_limit.mode: expected one of {list(WORKSPACE_MODES)}, got {self.mode!r}")
         if not _finite(self.brake) or not 0 <= self.brake < 1:
             raise ValueError(f"workspace_limit.brake: expected a number from 0 up to 1, got {self.brake!r}")
-        object.__setattr__(self, "brake", float(self.brake))
+        if not _finite(self.touch_depth) or self.touch_depth < 0:
+            raise ValueError(f"workspace_limit.touch_depth: expected a number of metres >= 0, got {self.touch_depth!r}")
+        if not _finite(self.touch_speed) or self.touch_speed <= 0:
+            raise ValueError(f"workspace_limit.touch_speed: expected a number of m/s > 0, got {self.touch_speed!r}")
+        for name in ("brake", "touch_depth", "touch_speed"):
+            object.__setattr__(self, name, float(getattr(self, name)))
 
     @classmethod
     def from_dict(cls, data: Mapping) -> "WorkspaceLimit":
@@ -403,12 +422,26 @@ class WorkspaceSlider:
     With `brake` (a `WorkspaceLimit.brake`, 0 for none) the workspace is a moving limit: per command, the distance from
     each point to each bound may only shrink by that fraction. Close to a bound the joints are slowed too, all arm
     joints by the same factor, because the servos lag behind a fast target and dip. Moving away is never slowed.
+
+    With `touch_depth` the fingertips may go that far past a bound, at `touch_speed` at most. While the tip moves fast
+    along a bound they have to go back to it. Near a bound the gripper closes slowly, and it lifts the arm only when it
+    can't close any further without that: lifted jaws would close above a flat object.
     """
 
-    def __init__(self, limits: "SafetyLimits", arm: ArmPoints, brake: float = 0.0):
+    def __init__(
+        self,
+        limits: "SafetyLimits",
+        arm: ArmPoints,
+        brake: float = 0.0,
+        touch_depth: float = 0.0,
+        touch_speed: float = 0.0,
+    ):
         self.limits = limits
         self.arm = arm
         self.brake = brake
+        self._tip_row = list(arm.names).index("gripper_frame")
+        self._touch_depth = np.where(arm.fingertips, touch_depth, 0.0)
+        self._touch_speed = np.where(arm.fingertips, touch_speed, 0.0) if touch_depth else np.zeros(len(arm.fingertips))
         self._lower, self._upper = np.array([limits.joint_limits[joint] for joint in JOINTS]).T
         self._step = np.array([limits.max_step[joint] for joint in JOINTS])
         self._bounds = [
@@ -424,6 +457,9 @@ class WorkspaceSlider:
         self._sliding = False
         self._detour: np.ndarray | None = None
         self._detour_tried: np.ndarray | None = None  # the request a detour was searched for
+        self._last_request: np.ndarray | None = None  # where the tip was in the last request, and at its start (m)
+        self._last_tip: np.ndarray | None = None
+        self._along = np.zeros(len(self._bounds))  # the recent speed along each bound (m/s)
         self._reach = 1.0  # the part of a step to search in, less after a search that ran out of time
 
     def target(
@@ -455,22 +491,33 @@ class WorkspaceSlider:
             direct = np.append(np.clip(goal, low, high)[:-1], direct[-1])
 
         outside = self._outside(start)
-        edge = np.where(outside > 0.0, outside + WORKSPACE_TOLERANCE, 0.0)
+        closing = direct[-1]
+        if self.touches:
+            direct[-1] = max(closing, start[-1] - self._closing_speed(outside) * period_s)
+        depth = self._depth(start, request, period_s)
+        edge = np.where(outside > depth, np.maximum(outside + WORKSPACE_TOLERANCE, 0.0), depth)
         closer = (1.0 - self.brake) ** (period_s * BRAKE_HZ) if self.brake else 0.0
-        allowed = np.where(outside > 0.0, edge, outside * closer)
+        nearer = np.maximum(outside * closer, outside + self._touch_speed * period_s)
+        allowed = np.where(outside > depth, edge, np.minimum(nearer, depth))
+        back = (outside > depth) & (outside <= self._touch_depth)  # fingertips that must go back to the edge
+        returning = np.where(back, np.maximum(depth, outside - TOUCH_RETREAT * period_s), allowed)
         arm_goal = np.append(goal[:-1], start[-1])  # the gripper joint is handled after the arm
-        reachable = self._fits(arm_goal, edge)
+        reachable = self._fits(arm_goal, np.where(outside > 0.0, outside + WORKSPACE_TOLERANCE, 0.0))
         # While it slides towards a pose outside the workspace, joint steps towards that pose and the slide back would
         # alternate; so then every target comes from the search.
         passes = reachable or not self._sliding
+        if passes and (self.brake or self.touches):
+            passes = self._fits(direct, returning)
         if passes and self.brake:
-            passes = self._fits(direct, allowed) and self._speed_factor(start, direct, outside, period_s) == 1.0
-        if passes and not leaves_workspace(self._named(start), self._named(direct), self.limits.workspace, self.arm):
+            passes = self._speed_factor(start, direct, outside, period_s) == 1.0
+        if passes and not self.leaves(self._named(start), self._named(direct)):
             self._sliding = self._detour is not None
             answer = direct
         else:
             self._sliding = True
-            answer = self._slide(start, arm_goal, direct[-1], low, high, moving, allowed, reachable, deadline)
+            answer = self._slide(start, arm_goal, direct[-1], low, high, moving, returning, reachable, deadline)
+            if answer is None and back.any():
+                answer = self._slide(start, arm_goal, direct[-1], low, high, moving, allowed, reachable, deadline)
             late = time.perf_counter() > deadline
             self._reach = max(self._reach / 2, SLIDE_REACH_MIN) if late else min(self._reach * 2, 1.0)
             if answer is None:
@@ -478,8 +525,48 @@ class WorkspaceSlider:
             if self.brake:
                 answer = self._slow_down(start, answer, moving, outside, allowed, period_s, deadline)
         self._update_detour(start, answer, request, moving, deadline)
-        changed = self._sliding or self._detour is not None
+        if self.touches:
+            self._last_request = self._tip_position(request)
+        changed = self._sliding or self._detour is not None or direct[-1] != closing
         return {joint: float(value) for joint, value in zip(JOINTS, answer, strict=True) if joint in requested}, changed
+
+    @property
+    def touches(self) -> bool:
+        """Whether the fingertips may go past a bound."""
+        return bool(self._touch_depth.any())
+
+    def leaves(self, previous: Mapping[str, float], requested: Mapping[str, float]) -> bool:
+        """`leaves_workspace`, except that the fingertips may be up to `touch_depth` past a bound."""
+        if not self.touches:
+            return leaves_workspace(previous, requested, self.limits.workspace, self.arm)
+        before, after = (self._outside_at(self.arm.position_array(q)) for q in (previous, requested))
+        return bool((after > np.maximum(before, self._touch_depth) + WORKSPACE_TOLERANCE).any())
+
+    def _tip_position(self, x: np.ndarray) -> np.ndarray:
+        return self.arm.position_array(self._named(x))[self._tip_row]
+
+    def _closing_speed(self, outside: np.ndarray) -> float:
+        """How fast the gripper may close (rad/s): slowly when a fingertip is near a bound."""
+        left = max(0.0, -float(outside[:, self.arm.fingertips].max()))
+        return BRAKE_JOINT_SPEED + BRAKE_JOINT_GAIN * left
+
+    def _depth(self, start: np.ndarray, request: np.ndarray, period_s: float) -> np.ndarray:
+        """How far every point may be past every bound now (bounds, points): the fingertips less when they move fast."""
+        if not self.touches:
+            return np.zeros((len(self._bounds), len(self._touch_depth)))
+        if self._last_request is not None:
+            tip = self._tip_position(start)
+            moves = np.array([self._tip_position(request) - self._last_request, tip - self._last_tip])
+            speeds = [np.linalg.norm(moves - np.outer(moves @ n, n), axis=1).max() for n in self._normals(tip)]
+            self._along = np.maximum(self._along * math.exp(-period_s / TOUCH_CALM), np.array(speeds) / period_s)
+        self._last_tip = self._tip_position(start)
+        share = np.clip((TOUCH_FAST - self._along) / (TOUCH_FAST - TOUCH_SLOW), 0.0, 1.0)
+        return share[:, None] * self._touch_depth
+
+    def _normals(self, tip: np.ndarray) -> list[np.ndarray]:
+        """The direction straight across each bound, at the gripper tip."""
+        radial = np.array([tip[0], tip[1], 0.0]) / max(math.hypot(tip[0], tip[1]), 1e-9)
+        return [np.append(np.eye(3), [radial], axis=0)[axis] for axis, _, _ in self._bounds]
 
     def _speed_factor(self, start, answer, outside, period_s) -> float:
         """How much the arm joints must slow down between `start` and `answer`, close to a bound: 1 is not at all."""
@@ -527,19 +614,26 @@ class WorkspaceSlider:
         with_gripper = np.append(answer[:-1], gripper)
         if self._fits(with_gripper, allowed):
             return with_gripper
+        if self.touches:  # closing slowly goes before lifting: lifted jaws close above a flat object
+            fits = self._gripper_that_fits(with_gripper, start[-1], gripper, allowed)
+            if gripper > start[-1] or fits < start[-1] - TOUCH_CLOSED:
+                return np.append(answer[:-1], fits)
         if gripper < start[-1]:  # closing may move the arm, e.g. up when the jaw swings down; opening may not
             lifted = self._search(with_gripper, pose, goal, low, high, arm_joints, allowed, deadline)[0]
             if lifted is not None:
                 return lifted
-        fits, does_not = start[-1], gripper
+        return np.append(answer[:-1], self._gripper_that_fits(with_gripper, start[-1], gripper, allowed))
+
+    def _gripper_that_fits(self, x: np.ndarray, fits: float, does_not: float, allowed) -> float:
+        """The gripper joint nearest to `does_not` that is allowed, coming from `fits`, with the arm at `x`."""
+        x = x.copy()
         for _ in range(GRIPPER_BISECTIONS):
-            with_gripper[-1] = (fits + does_not) / 2
-            if self._fits(with_gripper, allowed):
-                fits = with_gripper[-1]
+            x[-1] = (fits + does_not) / 2
+            if self._fits(x, allowed):
+                fits = x[-1]
             else:
-                does_not = with_gripper[-1]
-        with_gripper[-1] = fits
-        return with_gripper
+                does_not = x[-1]
+        return fits
 
     def _update_detour(self, start, answer, request, moving, deadline) -> None:
         """Start a detour when the arm has settled far from the request, and end it when the arm has settled there."""
@@ -669,8 +763,9 @@ class SafeFollower:
     limits: the soft limits; None loads so101_config/safety.json (created from the defaults when missing).
     workspace: a task's own workspace. It narrows `limits.workspace` (`Workspace.tightened`), never widens it;
         `self.limits.workspace` is the one in use.
-    brake: slow down near the edge of the workspace, by `limits.workspace_limit.brake`. Off by default, so a policy
-        trained without it behaves the same; `so101-teleop` and `make_follower` turn it on.
+    brake: slow down near the edge of the workspace (`limits.workspace_limit.brake`) and let the fingertips go slowly
+        past it (`touch_depth`, `touch_speed`). Off by default, so a policy trained without it behaves the same;
+        `so101-teleop` and `make_follower` turn it on.
     control_hz: how often you call `send_action`, for the brake. Defaults to the sim's own rate, or 30.
 
     `last_clipped` maps `"<joint>.pos"` -> (requested, sent) for the joints the last command changed. `last_held` is
@@ -694,7 +789,14 @@ class SafeFollower:
         self.last_held = False
         self._arm = ArmPoints()
         limit = self.limits.workspace_limit
-        self._slider = WorkspaceSlider(self.limits, self._arm, limit.brake if brake else 0.0)
+        touch = brake and limit.mode == "slide"
+        self._slider = WorkspaceSlider(
+            self.limits,
+            self._arm,
+            limit.brake if brake else 0.0,
+            limit.touch_depth if touch else 0.0,
+            limit.touch_speed,
+        )
         # The sim advances by its own period per command, whatever the caller's pace.
         self._sim_hz = getattr(robot, "control_hz", None)
         self.control_hz = float(control_hz or self._sim_hz or BRAKE_HZ)
@@ -819,7 +921,7 @@ class SafeFollower:
             found = self._slider.target(self._goal, requested, period_s)
             if found is not None and not found[1]:
                 return targets, False
-            if found is not None and not self._leaves(found[0]):
+            if found is not None and not self._slider.leaves(self._goal, self._goal | found[0]):
                 return found
             self._slider.reset()
         if self._leaves(targets):
