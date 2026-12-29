@@ -127,7 +127,7 @@ def main() -> None:
         robot, camera_size = make_sim_follower(args.hz, use_camera, args.scene)
     else:
         robot, camera_size = make_follower_device(config, use_camera, vis.joint_calibration)
-    robot = SafeFollower(robot)
+    robot = SafeFollower(robot, brake=True, control_hz=args.hz)
     print(f"Safety limits from {pretty(SAFETY_CONFIG_PATH)} (soft joint limits, max step per frame).")
 
     visualizer = None

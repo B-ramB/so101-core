@@ -66,7 +66,7 @@ It returns the follower, not connected yet. Use it as a context manager: `with` 
 | `safe` | `False` returns the bare `MujocoFollower`, e.g. for RL training at full speed. Only for `"sim"`: `make_follower("real", safe=False)` raises a `ValueError` |
 | `camera` | the wrist camera image in the observation as `"wrist"` |
 | `viewer` | sim only: open the MuJoCo viewer. On macOS the viewer needs `mjpython`: `uv run mjpython control.py` |
-| `control_hz` | sim only: each `send_action` advances the sim by 1/`control_hz` s. Pace your loop at the same rate |
+| `control_hz` | how often you call `send_action`: pace your loop at this rate. Each call advances the sim by 1/`control_hz` s. On the real arm it is used to brake near the edge of the workspace, see [safety.md](safety.md#braking-near-the-edge) |
 | `scene` | sim only: the scene file in `so101_config/mujoco/`, by default `scene_box.xml`; `"so101.xml"` is the arm alone. A scene of your own (a task's table and objects) goes in that folder and includes `so101.xml`, see [simulation.md](simulation.md) |
 | `workspace` | narrow the workspace from `safety.json` for this task, e.g. `Workspace(z_min=0.05)` from `so101.safety`; it never widens it |
 | `joint_state` | sim only: also report joint velocities (`"<joint>.vel"`, rad/s) and efforts (`"<joint>.effort"`, N·m) in the observation, e.g. for the plots in [visualization.md](visualization.md) |

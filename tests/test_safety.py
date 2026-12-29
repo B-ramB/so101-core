@@ -20,6 +20,7 @@ from so101.safety import (
     UnsafeActionError,
     Workspace,
     WorkspaceLimit,
+    WorkspaceSlider,
     leaves_workspace,
     save_rest_pose,
 )
@@ -511,10 +512,10 @@ def random_pose_inside(rng, workspace):
     return q
 
 
-def sliding(start, workspace=TABLE, mode="slide"):
+def sliding(start, workspace=TABLE, mode="slide", **options):
     limits = replace(DEFAULTS, workspace=workspace, workspace_limit=WorkspaceLimit(mode))
     fake = FakeFollower(start=start)
-    robot = SafeFollower(fake, limits)
+    robot = SafeFollower(fake, limits, **options)
     robot.connect()
     return robot, fake
 
@@ -659,15 +660,89 @@ def test_a_command_takes_well_below_one_period():
     assert sorted(times)[int(0.95 * len(times))] < 1 / 30
 
 
+# --- The brake: slowing down near the edge ---------------------------------------------------------------------------
+
+
+def room(q, workspace):
+    """How far every point is from every bound."""
+    arm = ArmPoints()
+    return -WorkspaceSlider(replace(DEFAULTS, workspace=workspace), arm)._outside(np.array([q[j] for j in JOINTS]))
+
+
+@pytest.mark.parametrize("hz", [30, 60])
+@pytest.mark.parametrize("name", ["table", "reach"])
+def test_a_command_takes_at_most_15_percent_of_the_distance_left(name, hz):
+    rng, workspace = random.Random(6), WORKSPACES[name]
+    share = 1 - 0.85 ** (30 / hz)
+    for _ in range(6):
+        robot, fake = sliding(random_pose_inside(rng, workspace), workspace, brake=True, control_hz=hz)
+        for _ in range(3):
+            request = keyed(random_pose(rng))
+            for _ in range(15):
+                before = room(fake.position, workspace)
+                robot.send_action(request)
+                assert (room(fake.position, workspace) >= before * (1 - share) - 1e-9).all()
+
+
+def test_braking_is_about_the_same_at_30_and_60_hz():
+    heights = {}
+    for hz in (30, 60):
+        robot, fake = sliding(ABOVE, brake=True, control_hz=hz)
+        heights[hz] = []
+        for i in range(hz):
+            t = min(1.0, (i + 1) / hz / 0.2)  # the leader goes down in 0.2 s
+            robot.send_action(keyed({j: ABOVE[j] + t * (PRESSED[j] - ABOVE[j]) for j in JOINTS}))
+            heights[hz].append(lowest_point(fake.position))
+    assert heights[30] == pytest.approx(heights[60][1::2], abs=5e-3)
+    assert TABLE.z_min <= heights[30][-1] < TABLE.z_min + 1e-3
+    assert np.diff(heights[30]).max() < 1e-4  # no bounce
+
+
+def test_near_the_edge_the_joints_are_slow_but_moving_away_is_not():
+    robot, fake = sliding(ABOVE, brake=True)
+    for _ in range(60):
+        robot.send_action(keyed(PRESSED))
+    before = dict(fake.position)
+    robot.send_action(keyed(PRESSED | {"shoulder_pan": 1.0}))  # along the table
+    assert 0.02 < fake.position["shoulder_pan"] - before["shoulder_pan"] < 0.05  # 1 rad/s at 30 Hz, not max_step
+    before = dict(fake.position)
+    robot.send_action(keyed(before | {"shoulder_lift": before["shoulder_lift"] - 1.0}))  # straight up
+    assert fake.position["shoulder_lift"] == pytest.approx(before["shoulder_lift"] - DEFAULTS.max_step["shoulder_lift"])
+
+
+def test_the_brake_is_off_by_default_and_at_0():
+    limits = replace(DEFAULTS, workspace_limit=WorkspaceLimit("slide", 0.0))
+    robots = [SafeFollower(FakeFollower(start=ABOVE), limits, brake=True), sliding(ABOVE)[0]]
+    for robot in robots:
+        robot.connect()
+    for _ in range(5):
+        first, second = (robot.send_action(keyed(PRESSED)) for robot in robots)
+        assert first == second
+    assert robots[1]._slider.brake == 0.0
+
+
+def test_a_search_that_runs_out_of_time_searches_a_smaller_step_next(monkeypatch):
+    robot, _ = sliding(ABOVE, brake=True)
+    slider, start = robot._slider, dict(ABOVE)
+    wanted = PRESSED | {"shoulder_pan": 0.5}
+    for _ in range(3):
+        slider.target(start, wanted, budget_s=0.0)
+    assert slider._reach == 1 / 8
+    slider.target(start, wanted, budget_s=1.0)
+    assert slider._reach == 1 / 4
+
+
 def test_load_reads_the_workspace_limit(tmp_path):
     path = tmp_path / "safety.json"
     path.write_text(json.dumps({"workspace_limit": {"mode": "hold"}}))
     assert SafetyLimits.load(path).workspace_limit == WorkspaceLimit("hold")
     path.write_text(json.dumps({"workspace": {"z_min": 0.02}}))  # written before the setting existed
-    assert SafetyLimits.load(path).workspace_limit == WorkspaceLimit("slide")
+    assert SafetyLimits.load(path).workspace_limit == WorkspaceLimit("slide", 0.15)
+    path.write_text(json.dumps({"workspace_limit": {"brake": 0}}))
+    assert SafetyLimits.load(path).workspace_limit == WorkspaceLimit("slide", 0.0)
 
 
-@pytest.mark.parametrize("value", [{"mode": "bounce"}, {"mode": None}, {"speed": 1.0}])
+@pytest.mark.parametrize("value", [{"mode": "bounce"}, {"mode": None}, {"speed": 1.0}, {"brake": 1}, {"brake": -0.1}, {"brake": "on"}, {"brake": True}])
 def test_load_rejects_an_invalid_workspace_limit(tmp_path, value):
     path = tmp_path / "safety.json"
     path.write_text(json.dumps({"workspace_limit": value}))

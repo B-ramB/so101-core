@@ -7,10 +7,12 @@ the box stops the arm long before the soft limits. The joint-limit tests turn th
 the elbow long before its soft limit); the workspace tests use the defaults.
 """
 
+import itertools
 from dataclasses import replace
 
 import numpy as np
 import pytest
+from scipy.optimize import least_squares
 
 from so101.conventions import JOINTS
 from so101.kinematics import ArmPoints
@@ -18,6 +20,8 @@ from so101.safety import SafeFollower, SafetyLimits, UnsafeActionError, Workspac
 from so101.utils.paths import CONFIG_DIR_NAME, find_project_root
 
 pytest.importorskip("mujoco")
+import mujoco
+
 from so101.sim.follower import MujocoFollower
 from so101.sim.model import ensure_model
 
@@ -142,6 +146,129 @@ def test_the_sim_arm_follows_along_the_table_and_the_gripper_works(model_dir):
         assert obs["gripper.pos"] == pytest.approx(0.0, abs=0.05)
     finally:
         robot.disconnect(rest=False)
+
+
+def tip_pose(arm, q, at, approach):
+    """The joints that put the gripper tip `at` (x, y, z), pointing along `approach`, near `q`."""
+    lower, upper = np.array([DEFAULTS.joint_limits[joint] for joint in JOINTS[:-1]]).T
+
+    def error(joints):
+        frame = arm.link_frames(dict(zip(JOINTS, [*joints, q[5]], strict=True)))["gripper_frame_link"]
+        near = (joints - q[:5]) * 0.003
+        return np.concatenate([(frame[:3, 3] - at) * 50, frame[:3, 2] - approach, [joints[4] - q[4]], near])
+
+    begin = np.clip(q[:5], lower + 1e-6, upper - 1e-6)
+    return np.append(least_squares(error, begin, bounds=(lower, upper), max_nfev=30).x, q[5])
+
+
+def leader_path(arm, points, speed, pitch, roll):
+    """Joint positions at CONTROL_HZ for a leader whose tip goes along `points` at `speed` (m/s)."""
+    path = [np.array(points[0])] * CONTROL_HZ
+    for a, b in itertools.pairwise(points):
+        steps = max(1, int(np.ceil(np.linalg.norm(np.subtract(b, a)) / speed * CONTROL_HZ)))
+        path += list(np.linspace(a, b, steps + 1)[1:])
+    path += [np.array(points[-1])] * (3 * CONTROL_HZ // 2)
+    q, joints = np.array([0.0, 0.2, -0.1, 1.4, roll, 0.3]), []
+    for i, at in enumerate(path):
+        if i == 0 or not np.array_equal(at, path[i - 1]):
+            around = np.arctan2(at[1], at[0] - 0.039)  # the shoulder_pan axis is at x = 0.039
+            forward = np.array([np.cos(around), np.sin(around), 0.0])
+            q = tip_pose(arm, q, at, np.sin(pitch) * forward - np.array([0, 0, np.cos(pitch)]))
+        joints.append(q)
+    return joints
+
+
+def drag(model_dir, monkeypatch, path, brake):
+    """Send `path` and return the hardest contact with the floor (N): at a fingertip, and anywhere else.
+
+    Every physics step is checked, not just one per command: a touch can be shorter than that.
+    """
+    arm = ArmPoints()
+    sim = MujocoFollower(control_hz=CONTROL_HZ, urdf=URDF, dest=model_dir)  # the default scene has the floor
+    robot = SafeFollower(sim, DEFAULTS, brake=brake)
+    robot.connect()
+    box = sim.model.joint("box").qposadr[0]
+    sim.data.qpos[box : box + 3] = [-0.5, 0.5, 0.015]  # out of the way
+    floor, box_body = sim.model.geom("floor").id, sim.model.body("box").id
+    tips = {arm.points[name].link: np.array(arm.points[name].offset) for name in ("fixed_jaw_tip", "moving_jaw_tip")}
+    hardest = {"tip": 0.0, "other": 0.0}
+    step = mujoco.mj_step
+
+    def checked_step(model, data, nstep=1):
+        for _ in range(nstep):
+            step(model, data)
+            forces = {"tip": 0.0, "other": 0.0}
+            for i, contact in enumerate(data.contact):
+                if floor not in contact.geom:
+                    continue
+                body = model.geom_bodyid[contact.geom[0] if contact.geom[1] == floor else contact.geom[1]]
+                if body == box_body:
+                    continue
+                offset = tips.get(model.body(body).name)
+                at = data.xmat[body].reshape(3, 3).T @ (contact.pos - data.xpos[body])
+                force = np.zeros(6)
+                mujoco.mj_contactForce(model, data, i, force)
+                forces["tip" if offset is not None and np.linalg.norm(at - offset) < 0.03 else "other"] += force[0]
+            for kind, value in forces.items():
+                hardest[kind] = max(hardest[kind], value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mujoco, "mj_step", checked_step)
+        for q in path:
+            robot.send_action({f"{joint}.pos": float(value) for joint, value in zip(JOINTS, q, strict=True)})
+    observed = robot.get_observation()
+    robot.disconnect(rest=False)
+    return hardest, arm.positions(observed)["gripper_frame"]
+
+
+DRAGS = [((0.18, 0.0), (0.32, 0.0)), ((0.32, 0.0), (0.18, 0.0)), ((0.24, -0.12), (0.24, 0.12))]
+PITCHES, ROLLS = (-0.5, 0.0, 0.6), (0.0, 1.2, -1.57)
+
+
+def drag_path(arm, direction, pitch, roll, speed):
+    """Down from 10 cm to 3 cm below the table, and then along it."""
+    a, b = DRAGS[direction]
+    return leader_path(arm, [(*a, 0.10), (*a, -0.03), (*b, -0.03)], speed, PITCHES[pitch], ROLLS[roll])
+
+
+@pytest.mark.parametrize("speed", [0.1, 0.3, 0.6, 0.9])
+def test_dragging_along_the_table_does_not_hit_it(model_dir, monkeypatch, speed):
+    """Out, in and sideways, with every gripper pitch, and every wrist rotation once per direction and per pitch."""
+    arm = ArmPoints()
+    for direction in range(3):
+        for pitch in range(3):
+            path = drag_path(arm, direction, pitch, (direction + pitch) % 3, speed)
+            hardest, end = drag(model_dir, monkeypatch, path, brake=True)
+            assert hardest["other"] == 0.0, (direction, pitch)
+            assert hardest["tip"] < 10.0, (direction, pitch)
+            # It gets there: standing still doesn't touch the table either.
+            assert np.linalg.norm(end[:2] - DRAGS[direction][1]) < 0.03, (direction, pitch)
+
+
+def test_without_the_brake_a_fast_drag_hits_the_table(model_dir, monkeypatch):
+    """The drag test above can see a contact."""
+    hardest, _ = drag(model_dir, monkeypatch, drag_path(ArmPoints(), 2, 1, 0, 0.6), brake=False)
+    assert hardest["tip"] > 10.0
+
+
+def test_a_fast_descent_does_not_bounce_at_the_edge(model_dir):
+    arm = ArmPoints()
+    path = leader_path(arm, [(0.25, 0.0, 0.10), (0.25, 0.0, -0.03)], 0.3, 0.0, 0.0)
+    path += [path[-1]] * CONTROL_HZ
+    robot = SafeFollower(MujocoFollower(control_hz=CONTROL_HZ, scene=SCENE, urdf=URDF, dest=model_dir), DEFAULTS, brake=True)
+    robot.connect()
+    heights = []
+    for q in path:
+        robot.send_action({f"{joint}.pos": float(value) for joint, value in zip(JOINTS, q, strict=True)})
+        positions = arm.positions(robot.get_observation())
+        heights.append(min(p[2] - arm.points[name].radius for name, p in positions.items()))
+    robot.disconnect(rest=False)
+    z_min = DEFAULTS.workspace.z_min
+    near = np.array(heights[CONTROL_HZ:])
+    near = near[np.argmax(near < z_min + 0.01) :]  # from the first time within 1 cm of the edge
+    assert near.min() > z_min - 1e-3
+    assert np.diff(near).max() < 5e-4
+    assert near[-1] < z_min + 1e-3
 
 
 FAR_POSES = [

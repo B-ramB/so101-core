@@ -2,7 +2,8 @@
 
 `SafeFollower` wraps any `so101.robot.Follower` (`RealFollower`, `MujocoFollower`) and is a `Follower` itself. On each
 `send_action` it validates the whole action, clamps every joint to its soft limits, limits the change per command, keeps
-the arm inside the Cartesian workspace (e.g. above the table) by sliding along its edge, and only then forwards it.
+the arm inside the Cartesian workspace (e.g. above the table) by sliding along its edge, and only then forwards it. With
+`brake=True` it also slows the arm down near that edge.
 Joint values are model radians, the so101 standard (see docs/units-and-joints.md).
 
     with SafeFollower(MujocoFollower(viewer=True)) as robot:
@@ -54,9 +55,17 @@ SLIDE_LEVER = 0.03  # m per radian of difference in the gripper's orientation
 SLIDE_JOINT_WEIGHT = 0.003  # m per radian of difference in a joint
 SLIDE_ITERATIONS = 12
 SLIDE_BUDGET_S = 0.015  # the longest a command may search, about half a period at 30 Hz
+SLIDE_REACH_MIN = 1 / 16  # after a search ran out of time, the next one covers half the step, down to this part of it
 SLIDE_NEAR = 0.12  # m: points further than this from a bound can't reach it in one step of the search
 SLIDE_MARGIN = 2e-6  # m: how far inside a bound the search aims, so rounding doesn't put the answer outside
 GRIPPER_BISECTIONS = 12
+BRAKE_HZ = 30.0  # the command rate `WorkspaceLimit.brake` is given for; it is scaled to the actual rate
+# Close to a bound no arm joint of a braking arm is faster than BRAKE_JOINT_SPEED (rad/s), plus BRAKE_JOINT_GAIN (rad/s
+# per m) times the distance left. A point that moves away counts only when at least BRAKE_AWAY of its movement is
+# straight away from the bound: a fast swing along the edge that rises a little still makes the arm dip.
+BRAKE_JOINT_SPEED = 1.0
+BRAKE_JOINT_GAIN = 30.0
+BRAKE_AWAY = 0.3
 SETTLED = 2e-3  # rad per command: the arm has stopped
 # When the arm has settled more than DETOUR_DISTANCE (m) from the request, it looks for a place at most DETOUR_GAIN
 # times as far away. It looks again when an arm joint of the request has moved by more than DETOUR_MOVED (rad).
@@ -213,13 +222,20 @@ class WorkspaceLimit:
 
     mode: "slide" sends the nearest target inside the workspace (`WorkspaceSlider`), "hold" keeps the previous target of
         every joint in the action.
+    brake: with "slide", how much of the distance between a checked point and a bound one command may take away, at
+        `BRAKE_HZ` commands per second: 0.15 is 15 %. So the arm slows down gradually towards the edge. 0 turns it off.
+        `SafeFollower` only brakes with `brake=True`, as `so101-teleop` and `make_follower` create it.
     """
 
     mode: str = "slide"
+    brake: float = 0.15
 
     def __post_init__(self):
         if self.mode not in WORKSPACE_MODES:
             raise ValueError(f"workspace_limit.mode: expected one of {list(WORKSPACE_MODES)}, got {self.mode!r}")
+        if not _finite(self.brake) or not 0 <= self.brake < 1:
+            raise ValueError(f"workspace_limit.brake: expected a number from 0 up to 1, got {self.brake!r}")
+        object.__setattr__(self, "brake", float(self.brake))
 
     @classmethod
     def from_dict(cls, data: Mapping) -> "WorkspaceLimit":
@@ -383,11 +399,16 @@ class WorkspaceSlider:
     starts from the previous target, so the answer changes gradually. It can get stuck behind an obstacle or in a corner:
     when the arm has settled far from the request, one more search starts at the requested pose, and when that ends much
     nearer, the arm goes there (the detour).
+
+    With `brake` (a `WorkspaceLimit.brake`, 0 for none) the workspace is a moving limit: per command, the distance from
+    each point to each bound may only shrink by that fraction. Close to a bound the joints are slowed too, all arm
+    joints by the same factor, because the servos lag behind a fast target and dip. Moving away is never slowed.
     """
 
-    def __init__(self, limits: "SafetyLimits", arm: ArmPoints):
+    def __init__(self, limits: "SafetyLimits", arm: ArmPoints, brake: float = 0.0):
         self.limits = limits
         self.arm = arm
+        self.brake = brake
         self._lower, self._upper = np.array([limits.joint_limits[joint] for joint in JOINTS]).T
         self._step = np.array([limits.max_step[joint] for joint in JOINTS])
         self._bounds = [
@@ -403,17 +424,19 @@ class WorkspaceSlider:
         self._sliding = False
         self._detour: np.ndarray | None = None
         self._detour_tried: np.ndarray | None = None  # the request a detour was searched for
+        self._reach = 1.0  # the part of a step to search in, less after a search that ran out of time
 
     def target(
         self,
         previous: Mapping[str, float],
         requested: Mapping[str, float],
+        period_s: float = 1 / BRAKE_HZ,
         budget_s: float = SLIDE_BUDGET_S,
     ) -> tuple[dict[str, float], bool] | None:
         """The joint targets to send, and whether the workspace changed them. None when nothing was found in `budget_s`.
 
         previous: the last target of every joint, by joint name (radians). requested: the joints to move and where to.
-        Only those joints move; the result has the same joints.
+        Only those joints move; the result has the same joints. period_s: the time between commands, for the brake.
         """
         deadline = time.perf_counter() + budget_s
         start = np.array([previous[joint] for joint in JOINTS], dtype=float)
@@ -432,24 +455,62 @@ class WorkspaceSlider:
             direct = np.append(np.clip(goal, low, high)[:-1], direct[-1])
 
         outside = self._outside(start)
-        allowed = np.where(outside > 0.0, outside + WORKSPACE_TOLERANCE, 0.0)
+        edge = np.where(outside > 0.0, outside + WORKSPACE_TOLERANCE, 0.0)
+        closer = (1.0 - self.brake) ** (period_s * BRAKE_HZ) if self.brake else 0.0
+        allowed = np.where(outside > 0.0, edge, outside * closer)
         arm_goal = np.append(goal[:-1], start[-1])  # the gripper joint is handled after the arm
-        reachable = self._fits(arm_goal, allowed)
+        reachable = self._fits(arm_goal, edge)
         # While it slides towards a pose outside the workspace, joint steps towards that pose and the slide back would
         # alternate; so then every target comes from the search.
-        if (reachable or not self._sliding) and not leaves_workspace(
-            self._named(start), self._named(direct), self.limits.workspace, self.arm
-        ):
+        passes = reachable or not self._sliding
+        if passes and self.brake:
+            passes = self._fits(direct, allowed) and self._speed_factor(start, direct, outside, period_s) == 1.0
+        if passes and not leaves_workspace(self._named(start), self._named(direct), self.limits.workspace, self.arm):
             self._sliding = self._detour is not None
             answer = direct
         else:
             self._sliding = True
             answer = self._slide(start, arm_goal, direct[-1], low, high, moving, allowed, reachable, deadline)
+            late = time.perf_counter() > deadline
+            self._reach = max(self._reach / 2, SLIDE_REACH_MIN) if late else min(self._reach * 2, 1.0)
             if answer is None:
                 return None
+            if self.brake:
+                answer = self._slow_down(start, answer, moving, outside, allowed, period_s, deadline)
         self._update_detour(start, answer, request, moving, deadline)
         changed = self._sliding or self._detour is not None
         return {joint: float(value) for joint, value in zip(JOINTS, answer, strict=True) if joint in requested}, changed
+
+    def _speed_factor(self, start, answer, outside, period_s) -> float:
+        """How much the arm joints must slow down between `start` and `answer`, close to a bound: 1 is not at all."""
+        before, position = (self.arm.position_array(self._named(x)) for x in (start, answer))
+        after = self._outside_at(position)
+        approaching = after > outside - BRAKE_AWAY * np.linalg.norm(position - before, axis=1)
+        if not approaching.any():
+            return 1.0
+        left = max(0.0, -float(np.maximum(outside, after)[approaching].max()))
+        speed = float(np.abs(answer - start)[:-1].max()) / period_s
+        return min(1.0, (BRAKE_JOINT_SPEED + BRAKE_JOINT_GAIN * left) / max(speed, 1e-9))
+
+    def _slow_down(self, start, answer, moving, outside, allowed, period_s, deadline) -> np.ndarray:
+        """`answer`, or a point on the way there when it is too fast: every arm joint slowed by the same factor."""
+        factor = self._speed_factor(start, answer, outside, period_s)
+        if factor == 1.0:
+            return answer
+        slower = np.append((start + factor * (answer - start))[:-1], answer[-1])
+        if self._fits(slower, allowed):
+            return slower
+        # The straight line in joint angles can cut a corner of the moving limit: take the nearest target that doesn't.
+        joints = moving.copy()
+        joints[-1] = False
+        largest = np.abs(slower - start)[:-1].max()
+        low, high = start - largest, start + largest
+        for gripper in (answer[-1], start[-1]):
+            begin = np.append(start[:-1], gripper)
+            found = self._search(begin, self._tip(slower), slower, low, high, joints, allowed, deadline)[0]
+            if found is not None:
+                return found
+        return start
 
     def _slide(self, start, goal, gripper, low, high, moving, allowed, reachable, deadline) -> np.ndarray | None:
         arm_joints = moving.copy()
@@ -457,6 +518,9 @@ class WorkspaceSlider:
         # A pose the arm can have is approached in joint angles, which gets there whenever nothing is in between.
         # Otherwise the tip gets as near as it can.
         pose = None if reachable else self._tip(goal)
+        # A smaller step takes less searching: on a slow computer the arm moves slower instead of standing still.
+        inside = np.clip(start, low, high)
+        low, high = inside + self._reach * (low - inside), inside + self._reach * (high - inside)
         answer = self._search(start, pose, goal, low, high, arm_joints, allowed, deadline)[0]
         if answer is None or gripper == start[-1]:
             return answer
@@ -605,6 +669,9 @@ class SafeFollower:
     limits: the soft limits; None loads so101_config/safety.json (created from the defaults when missing).
     workspace: a task's own workspace. It narrows `limits.workspace` (`Workspace.tightened`), never widens it;
         `self.limits.workspace` is the one in use.
+    brake: slow down near the edge of the workspace, by `limits.workspace_limit.brake`. Off by default, so a policy
+        trained without it behaves the same; `so101-teleop` and `make_follower` turn it on.
+    control_hz: how often you call `send_action`, for the brake. Defaults to the sim's own rate, or 30.
 
     `last_clipped` maps `"<joint>.pos"` -> (requested, sent) for the joints the last command changed. `last_held` is
     True when the workspace changed the last command: the arm slid along its edge, or was held there.
@@ -612,14 +679,25 @@ class SafeFollower:
     `disconnect()` moves the arm to `limits.rest_pose` first (`rest()`); `disconnect(rest=False)` skips that.
     """
 
-    def __init__(self, robot, limits: SafetyLimits | None = None, workspace: Workspace | None = None):
+    def __init__(
+        self,
+        robot,
+        limits: SafetyLimits | None = None,
+        workspace: Workspace | None = None,
+        brake: bool = False,
+        control_hz: float | None = None,
+    ):
         self.robot = robot
         limits = limits if limits is not None else SafetyLimits.load()
         self.limits = limits.with_workspace(workspace)
         self.last_clipped: dict[str, tuple[float, float]] = {}
         self.last_held = False
         self._arm = ArmPoints()
-        self._slider = WorkspaceSlider(self.limits, self._arm)
+        limit = self.limits.workspace_limit
+        self._slider = WorkspaceSlider(self.limits, self._arm, limit.brake if brake else 0.0)
+        # The sim advances by its own period per command, whatever the caller's pace.
+        self._sim_hz = getattr(robot, "control_hz", None)
+        self.control_hz = float(control_hz or self._sim_hz or BRAKE_HZ)
         self._goal: dict[str, float] | None = None  # joint -> last target sent (radians)
         self._last_warning = -math.inf
 
@@ -687,7 +765,7 @@ class SafeFollower:
                 reason = " (at the edge of the workspace)" if self.last_held else ""
                 log.warning("Did not reach the rest pose within %.1f s%s; off by (rad): %s", timeout_s, reason, details)
                 return False
-            self._send(action)
+            self._send(action, self._sim_hz or 1.0 / period)
             time.sleep(max(period - (time.monotonic() - start), 0.0))
 
     def get_observation(self) -> dict[str, Any]:
@@ -705,13 +783,13 @@ class SafeFollower:
         self._warn_if_clipped()
         return sent
 
-    def _send(self, action: dict[str, float]) -> dict[str, float]:
+    def _send(self, action: dict[str, float], hz: float | None = None) -> dict[str, float]:
         """`send_action` without the warning: `rest()` is limited on every step by design."""
         if self._goal is None:
             raise RuntimeError("SafeFollower is not connected; call connect() first.")
         requested = self._validate(action)
 
-        targets, self.last_held = self._limit(requested)
+        targets, self.last_held = self._limit(requested, 1.0 / (hz or self.control_hz))
         safe = {f"{joint}{SUFFIX}": value for joint, value in targets.items()}
         sent = self.robot.send_action(safe)
         if any(key in sent and not math.isclose(sent[key], value, abs_tol=1e-9) for key, value in safe.items()):
@@ -726,7 +804,7 @@ class SafeFollower:
                 self.last_clipped[key] = (requested[joint], float(value))
         return sent
 
-    def _limit(self, requested: dict[str, float]) -> tuple[dict[str, float], bool]:
+    def _limit(self, requested: dict[str, float], period_s: float) -> tuple[dict[str, float], bool]:
         """The targets to send for `requested` {joint: radians}, and whether the workspace changed them."""
         targets = {}
         for joint, value in requested.items():
@@ -738,7 +816,7 @@ class SafeFollower:
         if not targets or not self.limits.workspace.bounded:
             return targets, False
         if self.limits.workspace_limit.mode == "slide":
-            found = self._slider.target(self._goal, requested)
+            found = self._slider.target(self._goal, requested, period_s)
             if found is not None and not found[1]:
                 return targets, False
             if found is not None and not self._leaves(found[0]):

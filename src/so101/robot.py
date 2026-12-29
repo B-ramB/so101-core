@@ -84,11 +84,12 @@ def make_follower(
 
     kind: "sim" for the MuJoCo sim (`MujocoFollower`, needs the `sim` extra and the URDFs from
         `uv run so101-fetch-urdfs`), "real" for the real arm from so101_config/arm_config.json (`uv run so101-setup`).
-    safe: wrap the follower in `SafeFollower` (limits from so101_config/safety.json). `safe=False` is only accepted
+    safe: wrap the follower in `SafeFollower` (limits from so101_config/safety.json), with its brake on. `safe=False` is only accepted
         for "sim"; the real arm always gets the safety layer.
     camera: put the wrist camera image in the observation as `"wrist"`.
     viewer: open the MuJoCo viewer ("sim" only; on macOS run your script with `mjpython` instead of `python`).
-    control_hz: sim only: each `send_action` advances the sim by 1/control_hz s. Pace your loop at the same rate.
+    control_hz: how often you call `send_action`. Each call advances the sim by 1/control_hz s, and `SafeFollower`
+        needs it, for the real arm too, to brake near the edge of the workspace. Pace your loop at the same rate.
     scene: sim only: the scene file in so101_config/mujoco/ (default scene_box.xml; "so101.xml" for the arm alone). A
         scene of your own goes in that folder next to the generated so101.xml, which it includes.
     workspace: narrow the workspace from safety.json for this task (`SafeFollower(workspace=...)`); never widens it.
@@ -136,4 +137,4 @@ def make_follower(
         return robot
     from so101.safety import SafeFollower
 
-    return SafeFollower(robot, workspace=workspace)
+    return SafeFollower(robot, workspace=workspace, brake=True, control_hz=control_hz)
