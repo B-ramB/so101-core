@@ -3,7 +3,9 @@
         "checked": "The fingerprint (sha256) of the follower URDF these points were checked against: the stock so101_new_calib.urdf from `so101-fetch-urdfs` (so101/defaults/so101.urdf is an unchanged copy of it, the fallback when it is not fetched). The safety checks read the follower URDF in use (so101_config/description.json) and warn when it has another fingerprint; `uv run --extra sim so101-urdf check` checks the points against it (in MuJoCo, with its meshes) and records its fingerprint in your own copy of this file.",
         "points": "The arm points the safety workspace check uses (so101.kinematics.ArmPoints), in metres. `offset` is in the frame of `link` (a link of the URDF); `radius` is the clearance sphere around the point that must stay inside the workspace.",
         "radius": "The elbow and wrist points sit on the joint axes; the servo housings around them (about 45 x 35 x 25 mm) stick out by up to 3 cm. That radius is an estimate, not a measurement. The gripper frame and the jaw tips are already the outermost points, so their radius is 0.",
-        "jaw tips": "The URDF has no frame at the jaw tips, so these offsets were measured from the jaw meshes: the mesh vertex lowest along the gripper, in that link's frame, rounded to 0.1 mm. `so101-urdf check` checks each is a mesh vertex to within 1 mm, and suggests a new offset when it is not."
+        "jaw tips": "The URDF has no frame at the jaw tips, so these offsets were measured from the jaw meshes: the mesh vertex lowest along the gripper, in that link's frame, rounded to 0.1 mm. `so101-urdf check` checks each is a mesh vertex to within 1 mm, and suggests a new offset when it is not.",
+        "gripper and moving_jaw points": "Vertices of the collision meshes, rounded to 0.1 mm, chosen so that together with the jaw tips no part of the gripper body or the moving jaw sticks out more than about 4 mm past them, in any direction. `so101-urdf check` checks that this stays under 6 mm.",
+        "fingertips": "Not stored here: every point within 3 cm of a jaw tip, on the same rigid part, is a fingertip (so101.kinematics.ArmPoint.fingertip)."
     },
     "checked": {"urdf_sha256": "3a65d2d35e68a8d2f0c2cc176d19b884506543c93ba72980145b80abe276022c"},
     "points": {
@@ -11,6 +13,28 @@
         "wrist": {"link": "wrist_link", "offset": [0.0, 0.0, 0.0], "radius": 0.03},
         "gripper_frame": {"link": "gripper_frame_link", "offset": [0.0, 0.0, 0.0], "radius": 0.0},
         "fixed_jaw_tip": {"link": "gripper_link", "offset": [-0.0089, -0.0002, -0.1044], "radius": 0.0},
-        "moving_jaw_tip": {"link": "moving_jaw_so101_v1_link", "offset": [-0.0114, -0.0820, 0.0189], "radius": 0.0}
+        "moving_jaw_tip": {"link": "moving_jaw_so101_v1_link", "offset": [-0.0114, -0.0820, 0.0189], "radius": 0.0},
+        "gripper_1": {"link": "gripper_link", "offset": [0.0111, 0.0045, 0.0010], "radius": 0.0},
+        "gripper_2": {"link": "gripper_link", "offset": [0.0028, -0.0280, -0.0050], "radius": 0.0},
+        "gripper_3": {"link": "gripper_link", "offset": [-0.0331, -0.0141, -0.0053], "radius": 0.0},
+        "gripper_4": {"link": "gripper_link", "offset": [0.0200, 0.0227, -0.0055], "radius": 0.0},
+        "gripper_5": {"link": "gripper_link", "offset": [-0.0330, 0.0145, -0.0057], "radius": 0.0},
+        "gripper_6": {"link": "gripper_link", "offset": [0.0290, 0.0173, -0.0065], "radius": 0.0},
+        "gripper_7": {"link": "gripper_link", "offset": [0.0271, -0.0211, -0.0077], "radius": 0.0},
+        "gripper_8": {"link": "gripper_link", "offset": [-0.0106, 0.0240, -0.0123], "radius": 0.0},
+        "gripper_9": {"link": "gripper_link", "offset": [0.0284, 0.0188, -0.0291], "radius": 0.0},
+        "gripper_10": {"link": "gripper_link", "offset": [0.0304, -0.0143, -0.0328], "radius": 0.0},
+        "gripper_11": {"link": "gripper_link", "offset": [-0.0340, 0.0151, -0.0371], "radius": 0.0},
+        "gripper_12": {"link": "gripper_link", "offset": [-0.0339, -0.0156, -0.0371], "radius": 0.0},
+        "gripper_13": {"link": "gripper_link", "offset": [-0.0122, 0.0001, -0.1041], "radius": 0.0},
+        "moving_jaw_1": {"link": "moving_jaw_so101_v1_link", "offset": [-0.0003, 0.0100, -0.0035], "radius": 0.0},
+        "moving_jaw_2": {"link": "moving_jaw_so101_v1_link", "offset": [-0.0003, 0.0100, 0.0399], "radius": 0.0},
+        "moving_jaw_3": {"link": "moving_jaw_so101_v1_link", "offset": [-0.0093, 0.0021, -0.0050], "radius": 0.0},
+        "moving_jaw_4": {"link": "moving_jaw_so101_v1_link", "offset": [0.0099, 0.0017, -0.0051], "radius": 0.0},
+        "moving_jaw_5": {"link": "moving_jaw_so101_v1_link", "offset": [0.0099, 0.0015, 0.0429], "radius": 0.0},
+        "moving_jaw_6": {"link": "moving_jaw_so101_v1_link", "offset": [-0.0095, 0.0007, 0.0428], "radius": 0.0},
+        "moving_jaw_7": {"link": "moving_jaw_so101_v1_link", "offset": [0.0038, -0.0591, 0.0145], "radius": 0.0},
+        "moving_jaw_8": {"link": "moving_jaw_so101_v1_link", "offset": [-0.0042, -0.0743, 0.0233], "radius": 0.0},
+        "moving_jaw_9": {"link": "moving_jaw_so101_v1_link", "offset": [-0.0089, -0.0804, 0.0160], "radius": 0.0}
     }
 }

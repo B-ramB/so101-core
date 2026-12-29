@@ -6,8 +6,11 @@ generated from the same URDF, with its meshes:
 
 - links: every link frame of the kinematic chain matches its MuJoCo body, in random poses;
 - points: every point is its offset in its MuJoCo body;
-- mesh points: a point with an offset (the jaw tips) is a vertex of its link's meshes, to within 1 mm. When it is not
-  (e.g. another gripper), the vertex farthest in the same direction is suggested as its new offset;
+- mesh points: a point with an offset (the jaw tips and the other gripper points) is a vertex of its link's meshes, to
+  within 1 mm. When it is not (e.g. another gripper), the vertex farthest in the same direction is suggested as its new
+  offset;
+- mesh coverage: no part of the gripper body or the moving jaw sticks out more than 6 mm past the checked points, in any
+  direction, so it can't cross a workspace edge (table, wall, reach) by more than that while every point is inside;
 - base: the lowest point of the base is not above z = 0, the table plane the workspace assumes;
 - joint limits: the soft joint limits in safety.json lie inside the URDF's joint ranges.
 
@@ -23,7 +26,9 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+from scipy.spatial import ConvexHull
 
+from so101.conventions import JOINTS
 from so101.description import RobotDescription
 from so101.kinematics import Arm, ArmPoints, load_arm, reset_active_arm
 from so101.safety import SafetyLimits
@@ -35,6 +40,14 @@ FRAME_POSITION_TOLERANCE = 1e-5  # m
 FRAME_ROTATION_TOLERANCE = 1e-4
 POINT_TOLERANCE = 1e-3  # m
 MESH_TOLERANCE = 1e-3  # m: a mesh point within this of a mesh vertex
+COVERAGE_TOLERANCE = 6e-3  # m: how far a gripper mesh may stick out past the checked points
+COVERAGE_DIRECTIONS = 5000
+# The parts whose meshes the points must cover: the links that carry the points, and the link with the meshes. The
+# gripper frame is fixed to the gripper body.
+COVERED_PARTS = {
+    "gripper_link": ("gripper_link", "gripper_frame_link"),
+    "moving_jaw_so101_v1_link": ("moving_jaw_so101_v1_link",),
+}
 BASE_TOLERANCE = 1e-4  # m: how far above z = 0 the bottom of the base may be
 
 
@@ -107,7 +120,7 @@ def check_points(arm: Arm, model: mujoco.MjModel) -> Result:
             error = np.linalg.norm(position - expected)
             if error > POINT_TOLERANCE:
                 return Result("points", False, f"{name}: {error * 1000:.2f} mm from its MuJoCo body")
-    return Result("points", True, f"{', '.join(arm.points)}: on their MuJoCo bodies")
+    return Result("points", True, f"{len(arm.points)} points on their MuJoCo bodies")
 
 
 def check_mesh_points(arm: Arm, model: mujoco.MjModel) -> Result:
@@ -121,7 +134,7 @@ def check_mesh_points(arm: Arm, model: mujoco.MjModel) -> Result:
             continue
         distance = np.linalg.norm(vertices - point.offset, axis=1).min()
         if distance <= MESH_TOLERANCE:
-            found.append(f"{name} {distance * 1000:.2f} mm")
+            found.append(distance)
         else:
             suggestion = suggest_offset(vertices, point.offset).tolist()
             wrong.append(
@@ -130,7 +143,45 @@ def check_mesh_points(arm: Arm, model: mujoco.MjModel) -> Result:
             )
     if wrong:
         return Result("mesh points", False, "; ".join(wrong))
-    return Result("mesh points", True, "on a mesh vertex: " + ", ".join(found) if found else "no offsets to check")
+    if not found:
+        return Result("mesh points", True, "no offsets to check")
+    return Result("mesh points", True, f"{len(found)} points on a mesh vertex, within {max(found) * 1000:.2f} mm")
+
+
+def check_coverage(arm: Arm, model: mujoco.MjModel) -> Result:
+    """How far each gripper part reaches past its checked points, over directions all around it.
+
+    A straight workspace edge meets a part at its farthest vertex in the direction of that edge. The two parts are
+    checked on their own, so the result holds for every pose and every opening of the gripper.
+    """
+    directions = np.random.default_rng(0).normal(size=(COVERAGE_DIRECTIONS, 3))
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    frames = ArmPoints(arm).link_frames(dict.fromkeys(JOINTS, 0.0))
+    covered, wrong = [], []
+    for part, links in COVERED_PARTS.items():
+        vertices = mesh_vertices(model, part)
+        points = [point for point in arm.points.values() if point.link in links]
+        if not len(vertices) or not points:
+            wrong.append(f"{part} has no {'points' if len(vertices) else 'meshes'}")
+            continue
+        vertices = vertices[ConvexHull(vertices).vertices]
+        to_part = np.linalg.inv(frames[part])
+        offsets = np.array([(to_part @ frames[point.link] @ [*point.offset, 1.0])[:3] for point in points])
+        radii = np.array([point.radius for point in points])
+        reach = vertices @ directions.T
+        gaps = reach.max(axis=0) - (offsets @ directions.T + radii[:, None]).max(axis=0)
+        worst = int(np.argmax(gaps))
+        if gaps[worst] <= COVERAGE_TOLERANCE:
+            covered.append(f"{part} {max(gaps[worst], 0.0) * 1000:.1f} mm")
+        else:
+            missing = np.round(vertices[np.argmax(reach[:, worst])], 4).tolist()
+            wrong.append(
+                f"{part} sticks out {gaps[worst] * 1000:.1f} mm past its points; add a point at offset {missing} "
+                f"to {pretty(arm.points_path)}"
+            )
+    if wrong:
+        return Result("mesh coverage", False, "; ".join(wrong))
+    return Result("mesh coverage", True, "sticks out past the points at most: " + ", ".join(covered))
 
 
 def check_base(model: mujoco.MjModel) -> Result:
@@ -174,8 +225,8 @@ def run(
     with tempfile.TemporaryDirectory(prefix="so101-check-") as tmp:
         target = dest if dest is not None else Path(tmp)
         model = load_model(ROBOT_XML, arm.urdf, ensure_model(arm.urdf, target))
-    results += [check_links(arm, model), check_points(arm, model), check_mesh_points(arm, model), check_base(model)]
-    results.append(check_limits(arm, safety_path))
+    results += [check_links(arm, model), check_points(arm, model), check_mesh_points(arm, model)]
+    results += [check_coverage(arm, model), check_base(model), check_limits(arm, safety_path)]
     return arm, results
 
 

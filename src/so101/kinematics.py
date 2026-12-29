@@ -1,11 +1,14 @@
 """Forward kinematics of the SO-101 follower for the safety checks: numpy + yourdfpy, no mujoco.
 
 `ArmPoints().positions(q)` returns, in the base frame (base_link at the origin, x forward, z up, metres), a few points
-of the arm that can hit the table: the elbow and wrist joints, the gripper frame and the two jaw tips. `q` is in model
-radians, keyed by joint name or `"<joint>.pos"`, so an observation or an action works directly.
+of the arm that can hit the table: the elbow and wrist joints, the gripper frame, the two jaw tips and points spread
+over the gripper body and the moving jaw. `q` is in model radians, keyed by joint name or `"<joint>.pos"`, so an
+observation or an action works directly. `position_array(q)` returns the same points as one array and `jacobian(q)`
+adds their exact derivatives per joint.
 
 Each point has a clearance `radius`: the elbow and wrist points sit on the joint axes, and the servo housings around
 them stick out by about that much. `so101.safety.Workspace` keeps every point's sphere inside the workspace.
+`fingertip` marks the points near a jaw tip, the only part of the arm that is meant to touch things.
 
 Where the numbers come from (`active_arm()`, following so101_config/description.json, see `so101.description`):
 - the joint origins and ranges: the follower URDF in use, the same file the MuJoCo model and the Rerun views use
@@ -22,7 +25,7 @@ import hashlib
 import json
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -36,15 +39,23 @@ SUFFIX = ".pos"
 BASE_LINK = "base_link"
 # The fixed joint that places the URDF's gripper-tip frame (gripper_frame_link) on gripper_link.
 GRIPPER_FRAME_JOINT = "gripper_frame_joint"
+# The points at the ends of the two jaws. Every point within FINGERTIP_DISTANCE (m) of one of them, on the same rigid
+# part, is a fingertip (`ArmPoint.fingertip`).
+JAW_TIPS = ("fixed_jaw_tip", "moving_jaw_tip")
+FINGERTIP_DISTANCE = 0.03
 
 
 @dataclass(frozen=True)
 class ArmPoint:
-    """A point on the arm: `offset` in the frame of `link`, with a clearance `radius` (metres)."""
+    """A point on the arm: `offset` in the frame of `link`, with a clearance `radius` (metres).
+
+    `fingertip`: the point is within `FINGERTIP_DISTANCE` of a jaw tip, on the same rigid part. `load_arm` sets it.
+    """
 
     link: str
     offset: tuple[float, float, float]
     radius: float
+    fingertip: bool = False
 
 
 @dataclass(frozen=True)
@@ -133,8 +144,31 @@ def load_arm(path: Path = KINEMATICS_DEFAULTS_PATH, urdf_path: Path = FALLBACK_U
         if not (math.isfinite(radius) and radius >= 0):
             raise ValueError(f"{path.name}: point {point_name!r}: radius must be >= 0, got {point['radius']}")
         points[point_name] = ArmPoint(point["link"], offset, radius)
+    points = _mark_fingertips(points, chain)
     checked = (data.get("checked") or {}).get("urdf_sha256")
     return Arm(tuple(chain), points, ranges, Path(urdf_path), Path(path), urdf_sha256(urdf_path), checked)
+
+
+def _mark_fingertips(points: dict[str, ArmPoint], chain) -> dict[str, ArmPoint]:
+    """`points` with `fingertip` set on those within FINGERTIP_DISTANCE of a jaw tip, on the same rigid part.
+
+    The gripper frame is fixed to the gripper body, so its points are compared in the gripper body's frame.
+    """
+    fixed = {child: (parent, origin) for joint, parent, child, origin in chain if joint is None}
+
+    def on_part(point: ArmPoint) -> tuple[str, np.ndarray]:
+        if point.link not in fixed:
+            return point.link, np.asarray(point.offset)
+        parent, origin = fixed[point.link]
+        return parent, origin[:3, :3] @ np.asarray(point.offset) + origin[:3, 3]
+
+    tips = [on_part(points[name]) for name in JAW_TIPS if name in points]
+    marked = {}
+    for name, point in points.items():
+        part, offset = on_part(point)
+        near = any(part == link and np.linalg.norm(offset - tip) <= FINGERTIP_DISTANCE for link, tip in tips)
+        marked[name] = replace(point, fingertip=near)
+    return marked
 
 
 def _stamp(path: Path) -> tuple[int, int]:
@@ -197,12 +231,29 @@ class ArmPoints:
     """The base-frame positions of the arm's points for given joint positions (model radians).
 
     arm: the chain and points; defaults to the ones in use (`active_arm()`).
+
+    `names`, `radii` and `fingertips` describe the rows of `position_array` and `jacobian`, in the order of `points`.
     """
 
     def __init__(self, arm: Arm | None = None):
         arm = arm if arm is not None else active_arm()
         self.arm = arm
         self.points = arm.points
+        self.names = tuple(arm.points)
+        self.radii = np.array([point.radius for point in arm.points.values()])
+        self.fingertips = np.array([point.fingertip for point in arm.points.values()], dtype=bool)
+        self._offsets = np.array([point.offset for point in arm.points.values()]).reshape(-1, 3)
+        # link -> the rows of its points, and link -> the joints between it and the base
+        self._rows: dict[str, list[int]] = {}
+        for row, point in enumerate(arm.points.values()):
+            self._rows.setdefault(point.link, []).append(row)
+        moved_by: dict[str, frozenset[str]] = {BASE_LINK: frozenset()}
+        for joint, parent, child, _ in arm.chain:
+            moved_by[child] = moved_by[parent] | ({joint} if joint is not None else set())
+        # For each joint of `JOINTS`: the link it turns, and which points move with it
+        turns = {joint: child for joint, _, child, _ in arm.chain}
+        self._turned_links = [turns[joint] for joint in JOINTS]
+        self._moved = np.array([[joint in moved_by[p.link] for joint in JOINTS] for p in arm.points.values()], dtype=bool)
 
     def link_frames(self, q: Mapping[str, float]) -> dict[str, np.ndarray]:
         """4x4 base-frame transform of every link, for the joint positions `q` (every joint in `JOINTS`)."""
@@ -212,10 +263,31 @@ class ArmPoints:
             frames[child] = frame if joint is None else frame @ _rot_z(joint_value(q, joint))
         return frames
 
+    def _positions(self, frames: Mapping[str, np.ndarray]) -> np.ndarray:
+        positions = np.empty((len(self.names), 3))
+        for link, rows in self._rows.items():
+            frame = frames[link]
+            positions[rows] = self._offsets[rows] @ frame[:3, :3].T + frame[:3, 3]
+        return positions
+
     def positions(self, q: Mapping[str, float]) -> dict[str, np.ndarray]:
         """Base-frame position (x, y, z) of every point in `points`, in metres."""
+        return dict(zip(self.names, self.position_array(q), strict=True))
+
+    def position_array(self, q: Mapping[str, float]) -> np.ndarray:
+        """`positions` as one array: a row (x, y, z) per point, in the order of `names`."""
+        return self._positions(self.link_frames(q))
+
+    def jacobian(self, q: Mapping[str, float]) -> tuple[np.ndarray, np.ndarray]:
+        """`position_array(q)` and its exact derivatives, from one pass over the chain.
+
+        The derivatives have shape (points, 3, joints), in metres per radian: `[i, :, j]` is how point `names[i]` moves
+        per radian of `JOINTS[j]`. Every joint turns about the z axis of the link it moves, so that is the axis crossed
+        with the vector from the joint to the point, and zero for the points the joint does not move.
+        """
         frames = self.link_frames(q)
-        return {
-            name: frames[point.link][:3, :3] @ np.asarray(point.offset) + frames[point.link][:3, 3]
-            for name, point in self.points.items()
-        }
+        positions = self._positions(frames)
+        turned = np.array([frames[link] for link in self._turned_links])
+        axes, origins = turned[:, :3, 2], turned[:, :3, 3]
+        per_joint = np.cross(axes[None], positions[:, None] - origins[None])  # (points, joints, 3)
+        return positions, np.where(self._moved[..., None], per_joint, 0.0).transpose(0, 2, 1)

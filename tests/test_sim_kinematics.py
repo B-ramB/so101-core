@@ -9,9 +9,11 @@ import shutil
 
 import numpy as np
 import pytest
+from scipy.spatial import ConvexHull
 
 from so101.description import RobotDescription
-from so101.kinematics import load_arm
+from so101.kinematics import ArmPoints, load_arm
+from so101.safety import SafetyLimits, Workspace
 from so101.utils.paths import CONFIG_DIR_NAME, KINEMATICS_DEFAULTS_PATH, find_project_root
 
 mujoco = pytest.importorskip("mujoco")
@@ -31,12 +33,17 @@ def stock():
 
 
 @pytest.fixture(scope="module")
+def model(stock, tmp_path_factory):
+    return load_model(ROBOT_XML, URDF, ensure_model(URDF, tmp_path_factory.mktemp("model")))
+
+
+@pytest.fixture(scope="module")
 def results(stock, tmp_path_factory):
     arm, results = check.run(stock, dest=tmp_path_factory.mktemp("mujoco"))
     return arm, {result.name: result for result in results}
 
 
-@pytest.mark.parametrize("name", ["structure", "links", "points", "mesh points", "base", "joint limits"])
+@pytest.mark.parametrize("name", ["structure", "links", "points", "mesh points", "mesh coverage", "base", "joint limits"])
 def test_the_stock_urdf_passes(results, name):
     _, by_name = results
     assert by_name[name].ok, by_name[name].detail
@@ -47,6 +54,64 @@ def test_the_packaged_urdf_is_the_fetched_one(results):
     fetched file over so101/defaults/so101.urdf and update `checked` in so101/defaults/kinematics.json."""
     arm, _ = results
     assert arm.checked
+
+
+GRIPPER = ("gripper_link", "moving_jaw_so101_v1_link")
+MOVING = ("upper_arm_link", "lower_arm_link", "wrist_link", *GRIPPER)
+
+
+@pytest.mark.parametrize(
+    ("bounds", "links"),
+    [
+        # The table and the reach limit: the whole arm. The side and top limits: the gripper only, because the upper
+        # arm and the servos at the elbow and wrist can stick out further (docs/safety.md).
+        ({"z_min": 0.01}, MOVING),
+        ({"r_max": 0.35}, MOVING),
+        ({"x_max": 0.33}, GRIPPER),
+        ({"y_max": 0.2}, GRIPPER),
+        ({"y_min": -0.2}, GRIPPER),
+        ({"z_max": 0.3}, GRIPPER),
+    ],
+    ids=lambda value: next(iter(value)) if isinstance(value, dict) else "",
+)
+def test_no_mesh_sticks_out_more_than_6_mm_past_a_limit(stock, model, bounds, links):
+    """Random poses with every checked point inside the limit, the nearest one within 1 cm of it."""
+    arm = load_arm(stock.kinematics, stock.follower_urdf)
+    vertices = {}
+    for link in links:
+        mesh = check.mesh_vertices(model, link)
+        vertices[link] = mesh[ConvexHull(mesh).vertices]
+    points, workspace = ArmPoints(arm), Workspace(**bounds)
+    name, value = next(iter(bounds.items()))
+    nearer = Workspace(**{name: value + (0.01 if name.endswith("_min") else -0.01)})
+    limits = SafetyLimits.defaults().joint_limits
+    rng = np.random.default_rng(0)
+    close = 0
+    while close < 200:
+        q = {joint: rng.uniform(*limits[joint]) for joint in limits}
+        positions = points.positions(q)
+        if workspace.arm_excess(positions, arm.points) > 0 or nearer.arm_excess(positions, arm.points) == 0:
+            continue
+        close += 1
+        frames = points.link_frames(q)
+        for link, mesh in vertices.items():
+            x, y, z = (mesh @ frames[link][:3, :3].T + frames[link][:3, 3]).T
+            coordinate = {"x": x, "y": y, "z": z, "r": np.hypot(x, y)}[name[0]]
+            past = value - coordinate.min() if name.endswith("_min") else coordinate.max() - value
+            assert past <= 0.006, (link, past, q)
+
+
+def test_a_part_without_enough_points_fails_with_a_suggestion(stock, tmp_path):
+    """The five points from before the gripper was covered."""
+    data = json.loads(KINEMATICS_DEFAULTS_PATH.read_text())
+    old = ("elbow", "wrist", "gripper_frame", "fixed_jaw_tip", "moving_jaw_tip")
+    data["points"] = {name: data["points"][name] for name in old}
+    points = tmp_path / "kinematics.json"
+    points.write_text(json.dumps(data))
+    _, results = check.run(RobotDescription(URDF, None, points), dest=tmp_path / "mujoco")
+    coverage = next(result for result in results if result.name == "mesh coverage")
+    assert not coverage.ok
+    assert "gripper_link sticks out" in coverage.detail and "add a point at offset [" in coverage.detail
 
 
 def test_the_base_sits_just_below_z_0(results):

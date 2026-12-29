@@ -281,6 +281,16 @@ def test_workspace_excess_and_contains():
     assert ring.excess((0.3, 0.4, 0.0)) == pytest.approx(0.1)  # r = 0.5
 
 
+def test_arm_excess_is_the_sum_over_the_points():
+    rng = random.Random(0)
+    arm = ArmPoints()
+    workspace = Workspace(x_min=0.0, x_max=0.2, y_min=-0.1, y_max=0.1, z_min=0.05, z_max=0.2, r_min=0.1, r_max=0.25)
+    for _ in range(50):
+        positions = arm.positions({joint: rng.uniform(-1.5, 1.5) for joint in JOINTS})
+        expected = sum(workspace.excess(p, arm.points[name].radius) for name, p in positions.items())
+        assert workspace.arm_excess(positions, arm.points) == pytest.approx(expected, abs=1e-12)
+
+
 def test_an_empty_workspace_is_unbounded():
     assert not Workspace().bounded
     assert Workspace().excess((1e3, -1e3, -1e3)) == 0.0
@@ -388,6 +398,7 @@ def test_leaves_workspace():
     assert not leaves_workspace(bent, HOME, TABLE)  # back in
     assert not leaves_workspace(bent, bent | {"shoulder_pan": 0.3}, TABLE)  # no worse
     assert leaves_workspace(bent, bent | {"elbow_flex": 1.3}, TABLE)  # worse
+    assert leaves_workspace(bent, bent | {"elbow_flex": 1.201}, TABLE)  # even a little
     assert not leaves_workspace(HOME, bent, Workspace())  # nothing to leave
     keyed = {f"{joint}.pos": value for joint, value in bent.items()}
     assert leaves_workspace(HOME, keyed, TABLE)  # observation / action keys work too
