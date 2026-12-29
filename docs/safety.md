@@ -140,7 +140,7 @@ and the follower stays just above it.
 ### At the edge: slide or hold
 
 ```json
-"workspace_limit": {"mode": "slide", "brake": 0.15}
+"workspace_limit": {"mode": "slide", "brake": 0.15, "touch_depth": 0.01, "touch_speed": 0.02}
 ```
 
 | `mode` | When a command would leave the workspace |
@@ -200,15 +200,42 @@ arm down near the edge:
 `brake` is given for 30 commands per second and scaled to the actual rate (`--hz`, or `control_hz`), so the arm brakes
 about the same at 60 Hz. It is ignored with `"mode": "hold"`.
 
-In the sim, dragging the gripper along the table with the leader 3 cm below it, at 10 to 90 cm/s, touched the table in
-none of 108 drags. Without the brake it did in 71, with up to 219 N. The real servos can lag more than the simulated
+In the sim, dragging the gripper along the table with the leader 3 cm below it, at 10 to 90 cm/s, did not touch the
+table in any of 108 drags while the leader moved. Without the brake it did in 71, with up to 219 N. The real servos can lag more than the simulated
 ones: start slowly, and raise `z_min` if the gripper still touches.
 
-A `SafeFollower` you create yourself does not brake, so a policy trained without it behaves the same. Turn it on with:
+A `SafeFollower` you create yourself does not brake and does not [touch](#touching-a-surface-slowly), so a policy trained without it behaves the same. Turn it on with:
 
 ```python
 SafeFollower(follower, brake=True, control_hz=50)   # control_hz: how often you call send_action (default: 30, or the sim's rate)
 ```
+
+### Touching a surface, slowly
+
+With a hard stop 1 cm above the table the gripper can't pick up anything flat. So the **fingertips** may go a little
+past every bound (x, y, z and r), but only slowly. All other points still stop at the bound itself.
+
+| Setting | |
+|---|---|
+| `touch_depth` (0.01 m) | how far past a bound the fingertips may go. `0` turns it off |
+| `touch_speed` (0.02 m/s) | how fast at most, however fast the leader moves and at any loop rate |
+
+**Put every bound `touch_depth` before the real surface.** The default `z_min = 0.01` already does that for the table at
+z = 0. For a wall at x = 0.33, set `x_max = 0.32`. If you raise `touch_depth`, move the bounds along with it.
+
+- **Moving along the surface.** When the gripper moves along a bound faster than about 5 to 10 cm/s, the fingertips go
+  back to the bound. Pressing slowly lets them through again.
+- **Closing the gripper.** Near a bound it closes slowly, at 1 rad/s or less. The arm is only lifted when the jaws can't
+  close any further otherwise; lifting first would make them close above a flat object.
+
+In the sim, with the leader pressing 1 cm into the table, the arm picked up a 2 × 2 cm block of 15, 20 and 30 mm high from
+all of 15 places, and one of 10 mm from 6. Without the touch it picked up none. The 10 mm block is as hard without any
+safety rules (6 to 9 of 15); 5 mm did not work at all. The arm lands on the table with about 7 N, and pressed with up to
+39 N when the gripper stood tilted.
+
+> [!WARNING]
+> The touch is only as gentle as the bound is accurate. On the real arm, check the table height first: lower a fingertip
+> slowly, and raise `z_min` when it presses. Set `touch_depth` to 0 until you have.
 
 ## The rest pose before torque off
 
