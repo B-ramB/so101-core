@@ -4,6 +4,7 @@ import math
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import rerun as rr
 import rerun.blueprint as rrb
@@ -20,6 +21,9 @@ from so101.conventions import (
 )
 from so101.description import RobotDescription
 from so101.viz.config import VisualizationConfig, wrist_camera_rotation
+
+if TYPE_CHECKING:
+    from so101.safety import SafeFollower
 
 POSITION_SUFFIX = ".pos"
 TIME = "time"  # the timeline of `Visualizer`, in seconds
@@ -137,6 +141,10 @@ class Visualizer:
         it knows to `self.recording` right after `log_step` (which set the time), so it shares the recording, the time
         and the layout: one visualizer, extended, not a second one.
 
+    safety: the `SafeFollower` that the loop sends its actions to: also draw its workspace in the 3D view, with the
+        braking and touch zones when it brakes, and the checked points coloured by what the workspace does to them
+        (`so101.viz.workspace.WorkspaceView`). None draws no workspace.
+
     Call `close()` at the end, so the .rrd file is complete.
     """
 
@@ -153,6 +161,7 @@ class Visualizer:
         save: Path | None = None,
         extra_views: Sequence[rrb.Container | rrb.View] = (),
         description: RobotDescription | None = None,
+        safety: "SafeFollower | None" = None,
     ):
         if not spawn and save is None:
             raise ValueError("Visualizer: nowhere to send the recording; pass spawn=True, save=<file.rrd>, or both")
@@ -160,6 +169,7 @@ class Visualizer:
         self.show_urdf = show_urdf
         self.camera_size = camera_size
         self.extra_views = tuple(extra_views)
+        self.safety = safety
         self.recording = rr.RecordingStream(app_id)
         self._start: float | None = None  # wall clock of the first step, when the caller gives no time
         self._offset = 0.0  # added to the caller's time, so the timeline never goes back (e.g. after a sim reset)
@@ -175,6 +185,11 @@ class Visualizer:
         self.recording.set_sinks(*sinks, default_blueprint=self.blueprint())
         self.recording.send_blueprint(self.blueprint())
 
+        self.workspace_view = None
+        if safety is not None:
+            from so101.viz.workspace import WorkspaceView
+
+            self.workspace_view = WorkspaceView(safety.limits, zones=safety.brakes, recording=self.recording)
         self.follower_model = self.leader_model = None
         if show_urdf:
             description = description if description is not None else RobotDescription.load()
@@ -216,7 +231,7 @@ class Visualizer:
             side.append(rrb.Spatial2DView(origin="/follower/wrist_camera/image", name="Wrist camera"))
         side.append(rrb.Tabs(*tabs, *self.extra_views))
         views: list = []
-        if self.show_urdf:
+        if self.show_urdf or self.safety is not None:
             views.append(rrb.Spatial3DView(origin="/", name="Arms"))
         views.append(rrb.Vertical(*side))
         return rrb.Blueprint(rrb.Horizontal(*views, column_shares=[2, 1][: len(views)]))
@@ -267,6 +282,9 @@ class Visualizer:
             self.follower_model.log_positions(positions["measured"])
         if self.leader_model:
             self.leader_model.log_positions(positions["command"])
+        if self.workspace_view and len(positions["measured"]) == len(JOINTS):
+            status = self.safety.workspace_status()
+            self.workspace_view.log(positions["measured"], status.points, status.slowed)
         if CAMERA_NAME in obs:
             image = rr.Image(obs[CAMERA_NAME]).compress(jpeg_quality=80)
             self.recording.log("follower/wrist_camera/image", image)

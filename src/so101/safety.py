@@ -74,6 +74,8 @@ TOUCH_FAST = 0.10
 TOUCH_RETREAT = 0.10
 TOUCH_CALM = 0.15
 TOUCH_CLOSED = 1e-3  # rad per command: closing less than this is stuck, so the arm is lifted
+# `WorkspaceStatus`: a point closer to a bound than AT_LIMIT (m) is at it, a fingertip further past it touches.
+AT_LIMIT = 1e-3
 SETTLED = 2e-3  # rad per command: the arm has stopped
 # When the arm has settled more than DETOUR_DISTANCE (m) from the request, it looks for a place at most DETOUR_GAIN
 # times as far away. It looks again when an arm joint of the request has moved by more than DETOUR_MOVED (rad).
@@ -406,6 +408,21 @@ def _solve_qp(hessian: np.ndarray, gradient: np.ndarray, rows: np.ndarray, room:
     return solve_triangular(lower.T, free - residual[:-1] / residual[-1], check_finite=False)
 
 
+@dataclass(frozen=True)
+class WorkspaceStatus:
+    """What the workspace did to the last command (`SafeFollower.workspace_status`).
+
+    points: every checked point -> "free", "braking" (a bound slows it), "limit" (at a bound) or "touching" (a fingertip
+        past a bound). slowed: the bounds that slowed or stopped the arm, such as {"z_min"}.
+    bound, point: the bound and the point that limited the command most; None when the workspace didn't change it.
+    """
+
+    points: dict[str, str]
+    slowed: frozenset[str] = frozenset()
+    bound: str | None = None
+    point: str | None = None
+
+
 class WorkspaceSlider:
     """Finds, per command, the allowed target nearest to the requested one, so the arm slides along the workspace edge.
 
@@ -460,6 +477,7 @@ class WorkspaceSlider:
         self._last_request: np.ndarray | None = None  # where the tip was in the last request, and at its start (m)
         self._last_tip: np.ndarray | None = None
         self._along = np.zeros(len(self._bounds))  # the recent speed along each bound (m/s)
+        self._held_back: tuple | None = None  # what `limited_points` needs from the last search
         self._reach = 1.0  # the part of a step to search in, less after a search that ran out of time
 
     def target(
@@ -512,6 +530,7 @@ class WorkspaceSlider:
             passes = self._speed_factor(start, direct, outside, period_s) == 1.0
         if passes and not self.leaves(self._named(start), self._named(direct)):
             self._sliding = self._detour is not None
+            self._held_back = (direct, direct, outside, returning) if direct[-1] != closing else None
             answer = direct
         else:
             self._sliding = True
@@ -522,13 +541,38 @@ class WorkspaceSlider:
             self._reach = max(self._reach / 2, SLIDE_REACH_MIN) if late else min(self._reach * 2, 1.0)
             if answer is None:
                 return None
+            quick = answer
             if self.brake:
                 answer = self._slow_down(start, answer, moving, outside, allowed, period_s, deadline)
+            self._held_back = (quick, answer, outside, returning)
         self._update_detour(start, answer, request, moving, deadline)
         if self.touches:
             self._last_request = self._tip_position(request)
         changed = self._sliding or self._detour is not None or direct[-1] != closing
         return {joint: float(value) for joint, value in zip(JOINTS, answer, strict=True) if joint in requested}, changed
+
+    @property
+    def bounds(self) -> list[str]:
+        """The names of the bounds that are set, in the order of the rows of `outside` and `limited_points`."""
+        return [bound.name for bound in fields(Workspace) if getattr(self.limits.workspace, bound.name) is not None]
+
+    def outside(self, q: Mapping[str, float]) -> np.ndarray:
+        """How far (m) every point's sphere is past every bound (bounds, points), negative inside, at the joints `q`."""
+        return self._outside_at(self.arm.position_array(q))
+
+    def limited_points(self) -> np.ndarray:
+        """Which points (bounds, points) held the last target back: at their moving limit, or slowing the joints."""
+        limited = np.zeros((len(self._bounds), len(self.arm.names)), dtype=bool)
+        if self._held_back is None:
+            return limited
+        quick, answer, before, allowed = self._held_back
+        after = self._outside(answer)
+        limited |= after >= allowed - 5 * SLIDE_MARGIN
+        if not np.array_equal(quick, answer) or not limited.any():  # slowed by the joint speed: by the nearest point
+            towards = np.where(after > before, after, -math.inf)
+            nearest = np.unravel_index(int(towards.argmax()), towards.shape)
+            limited[nearest] |= math.isfinite(towards[nearest])
+        return limited
 
     @property
     def touches(self) -> bool:
@@ -771,6 +815,8 @@ class SafeFollower:
     `last_clipped` maps `"<joint>.pos"` -> (requested, sent) for the joints the last command changed. `last_held` is
     True when the workspace changed the last command: the arm slid along its edge, or was held there.
 
+    `workspace_status()` tells which bound and which point did that.
+
     `disconnect()` moves the arm to `limits.rest_pose` first (`rest()`); `disconnect(rest=False)` skips that.
     """
 
@@ -801,6 +847,7 @@ class SafeFollower:
         self._sim_hz = getattr(robot, "control_hz", None)
         self.control_hz = float(control_hz or self._sim_hz or BRAKE_HZ)
         self._goal: dict[str, float] | None = None  # joint -> last target sent (radians)
+        self._stopped: dict[str, float] | None = None  # the target that was held back as a whole, not slid
         self._last_warning = -math.inf
 
     @property
@@ -906,8 +953,40 @@ class SafeFollower:
                 self.last_clipped[key] = (requested[joint], float(value))
         return sent
 
+    @property
+    def brakes(self) -> bool:
+        """Whether it slows down near the edge of the workspace, or lets the fingertips touch past it (`brake=True`)."""
+        return self._slider.brake > 0 or self._slider.touches
+
+    def workspace_status(self) -> WorkspaceStatus:
+        """Which bound and which point limited the last command, and the state of every checked point at its target."""
+        slider, names = self._slider, self._arm.names
+        if self._goal is None or not self.limits.workspace.bounded:
+            return WorkspaceStatus(dict.fromkeys(names, "free"))
+        outside = slider.outside(self._goal)
+        if not self.last_held:
+            limited = np.zeros(outside.shape, dtype=bool)
+        elif self._stopped is not None:
+            limited = slider.outside(self._stopped) > np.maximum(outside, 0.0) + WORKSPACE_TOLERANCE
+        else:
+            limited = slider.limited_points()
+        nearest = outside.max(axis=0)
+        states = np.full(len(names), "free", dtype=object)
+        states[limited.any(axis=0)] = "braking"
+        states[nearest >= -AT_LIMIT] = "limit"
+        if slider.touches:
+            states[self._arm.fingertips & (nearest > AT_LIMIT)] = "touching"
+        points = dict(zip(names, states.tolist(), strict=True))
+        if not limited.any():
+            return WorkspaceStatus(points)
+        bounds = slider.bounds
+        slowed = frozenset(bounds[i] for i in np.flatnonzero(limited.any(axis=1)))
+        bound, point = np.unravel_index(int(np.where(limited, outside, -math.inf).argmax()), outside.shape)
+        return WorkspaceStatus(points, slowed, bounds[bound], names[point])
+
     def _limit(self, requested: dict[str, float], period_s: float) -> tuple[dict[str, float], bool]:
         """The targets to send for `requested` {joint: radians}, and whether the workspace changed them."""
+        self._stopped = None
         targets = {}
         for joint, value in requested.items():
             lower, upper = self.limits.joint_limits[joint]
@@ -925,6 +1004,7 @@ class SafeFollower:
                 return found
             self._slider.reset()
         if self._leaves(targets):
+            self._stopped = self._goal | targets
             return {joint: self._goal[joint] for joint in targets}, True
         return targets, False
 

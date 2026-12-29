@@ -45,6 +45,28 @@ a second.
 | `wrist_camera.image_plane_distance_m` | How far from the camera the image is drawn. |
 | `leader_model_offset_m` | Where the leader model is drawn next to the follower. |
 
+## The workspace and its zones
+
+The 3D view shows the workspace from `safety.json` that `SafeFollower` uses, narrowed by the task's own workspace when it
+has one (see [safety.md](safety.md#the-workspace-keeping-the-arm-off-the-table)). Only bounds that are set are drawn.
+
+| Entity | What it shows |
+|---|---|
+| `workspace/edge` | The bounds: a plane for x, y and z, a cylinder for `r_min` and `r_max` |
+| `workspace/braking` | Outline of the layer where the arm slows down, for a reference speed of 30 cm/s (7 cm with `brake` 0.15). It fills with **orange** while that bound slows or stops the arm |
+| `workspace/touch` | **Blue** outline of the layer past the bound where only the fingertips may come (`touch_depth`) |
+| `workspace/points` | The checked points with their clearance radius |
+
+The points are **grey** when free, **amber** while a bound slows them, **red** at a bound and **blue** when a fingertip is
+past it. Hide any entity with the eye icon in the viewer.
+
+**Try out a workspace:** run `uv run so101-view-urdf` and edit `workspace` and `workspace_limit` in `safety.json`. The
+drawing follows within half a second, without an arm. An invalid file prints why and keeps the last valid drawing.
+`so101-teleop` reads the limits only when it starts, so they never change while the arm moves.
+
+In your own control loop, pass the `SafeFollower` to the visualizer: `Visualizer(..., safety=arm)`. In code,
+`arm.workspace_status()` tells which bound and which point limited the last command, and the state of every point.
+
 ## Joint plots: what goes in and what comes out
 
 The Rerun view of `so101-teleop` (`so101.viz.rerun_arm.Visualizer`) plots every joint, next to the 3D models and the
@@ -83,8 +105,9 @@ timeline (seconds): `joints/<joint>/{position,velocity}/{command,sent,measured}`
 from so101 import make_follower
 from so101.viz.rerun_arm import Visualizer
 
-viz = Visualizer(leader_model=False, command_label="requested", app_id="my_controller")  # save=Path("run.rrd") too
 with make_follower("sim", joint_state=True) as arm:
+    # save=Path("run.rrd") too; safety=arm draws the workspace
+    viz = Visualizer(leader_model=False, command_label="requested", app_id="my_controller", safety=arm)
     for step in range(300):
         action = {"wrist_flex.pos": ...}
         sent = arm.send_action(action)

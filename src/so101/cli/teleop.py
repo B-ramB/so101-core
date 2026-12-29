@@ -17,6 +17,8 @@ follower first moves to the `rest_pose` in safety.json, then its torque goes off
 Rerun shows:
   - the follower and leader URDF models moving with the arms (the follower model shows the sim state with --sim; the
     URDFs in use, see so101_config/description.json; fetch the stock ones with `uv run so101-fetch-urdfs`)
+  - the workspace from safety.json: its edge, where the arm slows down, where only the fingertips may come, and the
+    checked points of the arm, coloured by what the workspace does to them
   - the wrist camera as a frustum attached to the follower gripper, with the live image projected in it
   - the joint positions in radians (leader action vs. follower observation) as time series
 
@@ -143,7 +145,7 @@ def main() -> None:
             )
         # Joint values outside the URDF limits are clamped; don't spam a warning every frame.
         warnings.filterwarnings("ignore", message=".*limit.*", category=UserWarning)
-        visualizer = Visualizer(vis, show_urdf, camera_size, description=description)
+        visualizer = Visualizer(vis, show_urdf, camera_size, description=description, safety=robot)
         print(f"Edit {pretty(VIS_CONFIG_PATH)} while running to adjust the camera pose and joint offsets.")
     else:
         print("Rerun visualization is off (--no-rerun).")
