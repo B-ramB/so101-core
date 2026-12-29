@@ -32,6 +32,16 @@ uv run so101-setup
    See [safety.md](safety.md#the-rest-pose-before-torque-off).
 7. Offers to delete unused calibration and USB files, and prints the `so101-teleop` command to start teleoperating.
 
+## Measure the table: `so101-measure-table`
+
+```bash
+uv run so101-measure-table
+```
+
+Do this after the calibration. The follower taps the table at a few spots and, after you confirm, stores its height as
+`z_min` in `so101_config/safety.json`, so the fingertips touch the table gently. Clear the table first. See
+[safety.md](safety.md#measuring-the-table).
+
 <details>
 <summary>Manual steps (reference)</summary>
 

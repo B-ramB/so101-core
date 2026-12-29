@@ -144,6 +144,8 @@ def main() -> None:
 
     cleanup_unused_files(leader_id, follower_id, today)
 
+    print("\nMeasure the height of the table, so the gripper touches it gently (clear the table first):\n")
+    print("    uv run so101-measure-table")
     print("\nStart teleoperation with:\n")
     print("    uv run so101-teleop")
     print("\nOr drive the MuJoCo sim with the leader arm:\n")
