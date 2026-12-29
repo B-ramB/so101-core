@@ -8,6 +8,7 @@ import random
 import time
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from so101.conventions import JOINTS
@@ -18,6 +19,7 @@ from so101.safety import (
     SafetyLimits,
     UnsafeActionError,
     Workspace,
+    WorkspaceLimit,
     leaves_workspace,
     save_rest_pose,
 )
@@ -244,6 +246,7 @@ def test_limits_reject_non_finite_values():
 
 TABLE = Workspace(z_min=0.01)
 WITH_TABLE = replace(LIMITS, workspace=TABLE)
+HOLDING = replace(WITH_TABLE, workspace_limit=WorkspaceLimit("hold"))
 HOME = dict.fromkeys(JOINTS, 0.0)
 
 
@@ -405,7 +408,7 @@ def test_leaves_workspace():
 
 
 def test_pushing_the_gripper_through_the_table_is_held(fake):
-    with SafeFollower(fake, WITH_TABLE) as safe:
+    with SafeFollower(fake, HOLDING) as safe:
         for _ in range(20):
             safe.send_action({"elbow_flex.pos": 3.0})
         assert safe.last_held
@@ -418,7 +421,7 @@ def test_pushing_the_gripper_through_the_table_is_held(fake):
 
 
 def test_a_held_action_keeps_every_joint_in_it(fake):
-    with SafeFollower(fake, WITH_TABLE) as safe:
+    with SafeFollower(fake, HOLDING) as safe:
         for _ in range(20):
             safe.send_action({"elbow_flex.pos": 3.0})
         before = dict(fake.position)
@@ -468,6 +471,208 @@ def test_a_task_workspace_narrows_the_one_from_the_limits(fake):
     assert lowest_point(fake.position) >= 0.1
     loose = SafeFollower(FakeFollower(), WITH_TABLE, workspace=Workspace(z_min=-1.0))
     assert loose.limits.workspace == TABLE
+
+
+# --- Sliding along the edge of the workspace ---
+
+DEFAULTS = SafetyLimits.defaults()
+WORKSPACES = {
+    "table": Workspace(z_min=0.01),
+    "box": Workspace(x_min=-0.2, x_max=0.33, y_min=-0.2, y_max=0.2, z_min=0.01, z_max=0.4),
+    "reach": Workspace(z_min=0.01, r_max=0.3),
+    "task": DEFAULTS.workspace.tightened(Workspace(z_min=0.05, r_max=0.4)),
+}
+# The gripper points down with its tip at x = 0.25 m, 5 cm above the table; 3 cm below it; and 5 cm further out
+ABOVE = dict(zip(JOINTS, (0.0, 0.24, -0.13, 1.46, 0.0, 0.3), strict=True))
+PRESSED = ABOVE | {"shoulder_lift": 0.47, "elbow_flex": 0.15, "wrist_flex": 0.95}
+AHEAD = ABOVE | {"shoulder_lift": 0.53, "elbow_flex": -0.56, "wrist_flex": 1.55}
+
+
+def keyed(q):
+    return {f"{joint}.pos": value for joint, value in q.items()}
+
+
+def excess(workspace, q):
+    arm = ArmPoints()
+    return workspace.arm_excess(arm.positions(q), arm.points)
+
+
+def tip(q):
+    return ArmPoints().positions(q)["gripper_frame"]
+
+
+def random_pose(rng, limits=DEFAULTS):
+    return {joint: rng.uniform(*limits.joint_limits[joint]) for joint in JOINTS}
+
+
+def random_pose_inside(rng, workspace):
+    while excess(workspace, q := random_pose(rng)) > 0:
+        pass
+    return q
+
+
+def sliding(start, workspace=TABLE, mode="slide"):
+    limits = replace(DEFAULTS, workspace=workspace, workspace_limit=WorkspaceLimit(mode))
+    fake = FakeFollower(start=start)
+    robot = SafeFollower(fake, limits)
+    robot.connect()
+    return robot, fake
+
+
+@pytest.mark.parametrize("name", WORKSPACES)
+def test_random_commands_never_leave_the_workspace(name):
+    rng, workspace = random.Random(0), WORKSPACES[name]
+    for _ in range(12):
+        robot, fake = sliding(random_pose_inside(rng, workspace), workspace)
+        for _ in range(3):
+            request = random_pose(rng)
+            for _ in range(15):
+                before = dict(fake.position)
+                robot.send_action(keyed(request))
+                assert excess(workspace, fake.position) <= 1e-9
+                for joint in JOINTS:
+                    assert abs(fake.position[joint] - before[joint]) <= DEFAULTS.max_step[joint] + 1e-9, joint
+                    lower, upper = DEFAULTS.joint_limits[joint]
+                    assert lower <= fake.position[joint] <= upper, joint
+
+
+def test_commands_that_the_hold_rule_allows_pass_unchanged():
+    rng, passed = random.Random(1), 0
+    for _ in range(150):
+        start, request = random_pose_inside(rng, TABLE), random_pose(rng)
+        slide, _ = sliding(start)
+        hold, _ = sliding(start, mode="hold")
+        sent = hold.send_action(keyed(request))
+        if not hold.last_held:
+            passed += 1
+            assert slide.send_action(keyed(request)) == sent
+            assert not slide.last_held
+    assert passed > 50
+
+
+def test_the_arm_follows_the_leader_along_the_table():
+    robot, fake = sliding(ABOVE)
+    for _ in range(20):
+        robot.send_action(keyed(PRESSED))
+    assert tip(PRESSED)[2] < 0.0
+    assert robot.last_held
+    for i in range(30):
+        robot.send_action(keyed(PRESSED | {"shoulder_pan": 0.02 * i}))
+    for _ in range(10):
+        robot.send_action(keyed(PRESSED | {"shoulder_pan": 0.6}))
+    np.testing.assert_allclose(tip(fake.position)[:2], tip(PRESSED | {"shoulder_pan": 0.6})[:2], rtol=0, atol=0.01)
+    assert TABLE.z_min <= lowest_point(fake.position) < TABLE.z_min + 0.002
+
+
+def test_pushing_against_a_wall_does_not_sink_the_arm():
+    wall = Workspace(z_min=0.01, x_max=0.31)  # the gripper body reaches further than its tip
+    robot, fake = sliding(ABOVE, wall)
+    assert excess(wall, AHEAD) > 0
+    for _ in range(30):
+        robot.send_action(keyed(AHEAD))
+    assert robot.last_held
+    assert tip(fake.position)[2] == pytest.approx(tip(AHEAD)[2], abs=0.01)
+
+
+def test_the_gripper_works_while_the_leader_presses_into_the_table():
+    robot, fake = sliding(ABOVE)
+    for target in (0.3, 1.2, 0.0):
+        for _ in range(20):
+            robot.send_action(keyed(PRESSED | {"gripper": target}))
+        assert robot.last_held
+        assert fake.position["gripper"] == pytest.approx(target, abs=1e-6)
+        assert excess(TABLE, fake.position) <= 1e-9
+
+
+def test_opening_the_gripper_never_moves_the_arm():
+    rng, stopped = random.Random(2), 0
+    for _ in range(1000):
+        start = random_pose_inside(rng, TABLE) | {"gripper": 0.0}
+        if excess(TABLE, start) > 0 or excess(TABLE, start | {"gripper": 1.6}) == 0:
+            continue
+        stopped += 1
+        robot, fake = sliding(start)
+        for _ in range(8):
+            robot.send_action(keyed(start | {"gripper": 1.6}))
+        assert fake.position == pytest.approx(start | {"gripper": fake.position["gripper"]}, abs=1e-3)
+        assert excess(TABLE, fake.position) <= 1e-9
+        assert excess(TABLE, fake.position | {"gripper": fake.position["gripper"] + 0.01}) > 0
+    assert stopped > 3
+
+
+def test_a_partial_action_slides_with_its_own_joints_only(fake):
+    with SafeFollower(fake, WITH_TABLE) as safe:
+        for _ in range(20):
+            sent = safe.send_action({"elbow_flex.pos": 3.0})
+        assert list(sent) == ["elbow_flex.pos"]
+        assert safe.last_held
+        assert lowest_point(fake.position) == pytest.approx(TABLE.z_min, abs=1e-4)
+        before = dict(fake.position)
+        safe.send_action({"elbow_flex.pos": before["elbow_flex"] + 0.1, "shoulder_pan.pos": 0.5})
+    assert fake.position["shoulder_pan"] > before["shoulder_pan"] + 0.1
+
+
+def test_the_arm_comes_to_rest_at_the_edge():
+    """No swinging back and forth, also when the request can't be reached."""
+    rng = random.Random(3)
+    for name in ("table", "reach"):
+        for _ in range(8):
+            robot, fake = sliding(random_pose_inside(rng, WORKSPACES[name]), WORKSPACES[name])
+            request = keyed(random_pose(rng))
+            for _ in range(80):
+                robot.send_action(request)
+            before = dict(fake.position)
+            robot.send_action(request)
+            assert fake.position == pytest.approx(before, abs=2e-3)
+
+
+def test_rest_works_from_random_start_poses():
+    rng, arrived = random.Random(4), 0
+    for _ in range(40):
+        robot, _ = sliding(random_pose_inside(rng, TABLE))
+        for _ in range(50):  # as many commands as rest() sends in its 5 s
+            robot.send_action(keyed(DEFAULTS.rest_pose))
+        arrived += robot._goal == pytest.approx(DEFAULTS.rest_pose, abs=0.05)
+    assert arrived >= 38  # with "hold": 34
+
+
+def test_without_an_answer_in_time_the_command_is_held(monkeypatch):
+    robot, fake = sliding(ABOVE)
+    for _ in range(20):
+        robot.send_action(keyed(PRESSED))
+    before = dict(fake.position)
+    monkeypatch.setattr(robot._slider, "target", lambda *args: None)
+    robot.send_action(keyed(PRESSED | {"shoulder_pan": 0.5, "shoulder_lift": 1.0}))
+    assert robot.last_held
+    assert fake.position == before
+
+
+def test_a_command_takes_well_below_one_period():
+    rng, times = random.Random(5), []
+    for name in ("table", "box"):
+        robot, _ = sliding(random_pose_inside(rng, WORKSPACES[name]), WORKSPACES[name])
+        for _ in range(100):
+            action = keyed(random_pose(rng))
+            begin = time.perf_counter()
+            robot.send_action(action)
+            times.append(time.perf_counter() - begin)
+    assert sorted(times)[int(0.95 * len(times))] < 1 / 30
+
+
+def test_load_reads_the_workspace_limit(tmp_path):
+    path = tmp_path / "safety.json"
+    path.write_text(json.dumps({"workspace_limit": {"mode": "hold"}}))
+    assert SafetyLimits.load(path).workspace_limit == WorkspaceLimit("hold")
+    path.write_text(json.dumps({"workspace": {"z_min": 0.02}}))  # written before the setting existed
+    assert SafetyLimits.load(path).workspace_limit == WorkspaceLimit("slide")
+
+
+@pytest.mark.parametrize("value", [{"mode": "bounce"}, {"mode": None}, {"speed": 1.0}])
+def test_load_rejects_an_invalid_workspace_limit(tmp_path, value):
+    path = tmp_path / "safety.json"
+    path.write_text(json.dumps({"workspace_limit": value}))
+    with pytest.raises(ValueError, match="workspace_limit"):
+        SafetyLimits.load(path)
 
 
 # --- The rest pose: where disconnect() moves the arm before torque goes off -----------------------------------------

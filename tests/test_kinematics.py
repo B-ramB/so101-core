@@ -79,6 +79,18 @@ def test_the_derivatives_match_a_numeric_check():
             np.testing.assert_allclose(derivatives[:, :, j], (up - down) / (2 * step), rtol=0, atol=1e-8, err_msg=joint)
 
 
+def test_the_tip_pose_and_its_derivatives():
+    arm, step, lever = ArmPoints(), 1e-6, 0.03
+    for q in random_poses(5, seed=1):
+        positions, derivatives, pose, moves = arm.tip_jacobian(q, lever)
+        np.testing.assert_array_equal(positions, arm.position_array(q))
+        np.testing.assert_array_equal(derivatives, arm.jacobian(q)[1])
+        np.testing.assert_allclose(pose[:3], arm.positions(q)["gripper_frame"], rtol=0, atol=1e-12)
+        for j, joint in enumerate(JOINTS):
+            up, down = (arm.tip_jacobian(q | {joint: q[joint] + d}, lever)[2] for d in (step, -step))
+            np.testing.assert_allclose(moves[:, j], (up - down) / (2 * step), rtol=0, atol=1e-8, err_msg=joint)
+
+
 def test_fingertips_are_the_points_near_a_jaw_tip():
     arm = ArmPoints()
     tips = {name for name, point in arm.points.items() if point.fingertip}

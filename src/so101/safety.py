@@ -1,8 +1,8 @@
 """Reject or limit unsafe control inputs before they reach the arm, real or simulated.
 
 `SafeFollower` wraps any `so101.robot.Follower` (`RealFollower`, `MujocoFollower`) and is a `Follower` itself. On each
-`send_action` it validates the whole action, clamps every joint to its soft limits, limits the change per command, holds
-the arm when the move would take it out of the Cartesian workspace (e.g. into the table), and only then forwards it.
+`send_action` it validates the whole action, clamps every joint to its soft limits, limits the change per command, keeps
+the arm inside the Cartesian workspace (e.g. above the table) by sliding along its edge, and only then forwards it.
 Joint values are model radians, the so101 standard (see docs/units-and-joints.md).
 
     with SafeFollower(MujocoFollower(viewer=True)) as robot:
@@ -18,7 +18,7 @@ The limits come from so101_config/safety.json, created from the package defaults
 first use, and must lie inside the joint ranges of the follower URDF in use. See docs/safety.md for what this does and
 does not protect against.
 
-Plain Python and numpy (the workspace check uses `so101.kinematics`, which reads the follower URDF in use with
+Plain Python, numpy and scipy (the workspace check uses `so101.kinematics`, which reads the follower URDF in use with
 yourdfpy, or the copy shipped in the package when the stock URDFs have not been fetched): no lerobot or mujoco import,
 so all of it is unit-testable without hardware.
 """
@@ -34,6 +34,8 @@ from pathlib import Path
 from typing import Any, Self
 
 import numpy as np
+from scipy.linalg import solve_triangular
+from scipy.optimize import nnls
 
 from so101.conventions import JOINTS
 from so101.kinematics import Arm, ArmPoint, ArmPoints, active_arm
@@ -45,6 +47,22 @@ WARN_INTERVAL_S = 1.0
 # m per checked point: how much "further outside the workspace" still counts as no worse. The URDF's rounded angles (3.14159 for pi) tilt
 # the axes a little, so e.g. panning under the table changes the excess by ~0.2 µm.
 WORKSPACE_TOLERANCE = 1e-6
+# At the edge of the workspace: slide along it, or hold every joint in the action (`WorkspaceLimit.mode`).
+WORKSPACE_MODES = ("slide", "hold")
+# What "nearest" means when sliding (`WorkspaceSlider`), next to the distance between the tips in metres:
+SLIDE_LEVER = 0.03  # m per radian of difference in the gripper's orientation
+SLIDE_JOINT_WEIGHT = 0.003  # m per radian of difference in a joint
+SLIDE_ITERATIONS = 12
+SLIDE_BUDGET_S = 0.015  # the longest a command may search, about half a period at 30 Hz
+SLIDE_NEAR = 0.12  # m: points further than this from a bound can't reach it in one step of the search
+SLIDE_MARGIN = 2e-6  # m: how far inside a bound the search aims, so rounding doesn't put the answer outside
+GRIPPER_BISECTIONS = 12
+SETTLED = 2e-3  # rad per command: the arm has stopped
+# When the arm has settled more than DETOUR_DISTANCE (m) from the request, it looks for a place at most DETOUR_GAIN
+# times as far away. It looks again when an arm joint of the request has moved by more than DETOUR_MOVED (rad).
+DETOUR_DISTANCE = 0.02
+DETOUR_GAIN = 0.7
+DETOUR_MOVED = 0.02
 # Commands per second while moving to the rest pose. With the default max_step of 0.17 rad that is at most ~1.7 rad/s
 # (~100 deg/s); every joint gets there within the default 5 s timeout from anywhere inside the soft limits.
 REST_HZ = 10.0
@@ -190,15 +208,40 @@ def leaves_workspace(
 
 
 @dataclass(frozen=True)
+class WorkspaceLimit:
+    """What `SafeFollower` does at the edge of the workspace (`workspace_limit` in safety.json).
+
+    mode: "slide" sends the nearest target inside the workspace (`WorkspaceSlider`), "hold" keeps the previous target of
+        every joint in the action.
+    """
+
+    mode: str = "slide"
+
+    def __post_init__(self):
+        if self.mode not in WORKSPACE_MODES:
+            raise ValueError(f"workspace_limit.mode: expected one of {list(WORKSPACE_MODES)}, got {self.mode!r}")
+
+    @classmethod
+    def from_dict(cls, data: Mapping) -> "WorkspaceLimit":
+        names = {f.name for f in fields(cls)}
+        unknown = sorted(set(data) - names)
+        if unknown:
+            raise ValueError(f"workspace_limit: unknown keys {unknown}; expected some of {sorted(names)}")
+        return cls(**data)
+
+
+@dataclass(frozen=True)
 class SafetyLimits:
     """Soft joint limits and the largest change per command, both in radians, for every joint in `JOINTS`, the
     Cartesian `workspace` the arm must stay in (unbounded by default), and the `rest_pose` {joint: radians} that
-    `SafeFollower.disconnect()` moves to before the torque goes off (None: disconnect without moving)."""
+    `SafeFollower.disconnect()` moves to before the torque goes off (None: disconnect without moving).
+    `workspace_limit` says what happens at the edge of the workspace."""
 
     joint_limits: dict[str, tuple[float, float]]
     max_step: dict[str, float]
     workspace: Workspace = Workspace()
     rest_pose: dict[str, float] | None = None
+    workspace_limit: WorkspaceLimit = WorkspaceLimit()
 
     def __post_init__(self):
         for name, block in (("joint_limits", self.joint_limits), ("max_step", self.max_step)):
@@ -246,7 +289,8 @@ class SafetyLimits:
     def from_dict(cls, data: dict) -> "SafetyLimits":
         workspace = Workspace.from_dict(data.get("workspace") or {})
         rest_pose = data.get("rest_pose")
-        return cls(dict(data["joint_limits"]), dict(data["max_step"]), workspace, rest_pose)
+        workspace_limit = WorkspaceLimit.from_dict(data.get("workspace_limit") or {})
+        return cls(dict(data["joint_limits"]), dict(data["max_step"]), workspace, rest_pose, workspace_limit)
 
     def with_workspace(self, workspace: Workspace | None) -> "SafetyLimits":
         """These limits with the workspace narrowed to `workspace` as well (`Workspace.tightened`); never widened."""
@@ -299,6 +343,235 @@ class SafetyLimits:
             raise ValueError(f"Invalid safety limits in {pretty(path)}: {e}.{hint}") from e
 
 
+def _solve_qp(hessian: np.ndarray, gradient: np.ndarray, rows: np.ndarray, room: np.ndarray) -> np.ndarray | None:
+    """The step d that minimises ½ dᵀ·hessian·d − gradientᵀ·d with rows·d <= room; None when no step fits.
+
+    Written as a least-distance problem and solved with non-negative least squares (Lawson & Hanson, "Solving Least
+    Squares Problems", ch. 23): exact, and fast for a handful of joints.
+    """
+    lower = np.linalg.cholesky(hessian)
+    free = solve_triangular(lower, gradient, lower=True, check_finite=False)
+    system = np.vstack(
+        [
+            -solve_triangular(lower, rows.T, lower=True, check_finite=False),
+            rows @ solve_triangular(lower.T, free, check_finite=False) - room,
+        ]
+    )
+    scale = np.linalg.norm(system, axis=0)
+    system = system / np.where(scale == 0.0, 1.0, scale)
+    target = np.zeros(len(system))
+    target[-1] = 1.0
+    try:
+        weights, distance = nnls(system, target)
+    except RuntimeError:  # too many iterations
+        return None
+    residual = system @ weights - target
+    if distance < 1e-9 or -residual[-1] < 1e-12:
+        return None
+    return solve_triangular(lower.T, free - residual[:-1] / residual[-1], check_finite=False)
+
+
+class WorkspaceSlider:
+    """Finds, per command, the allowed target nearest to the requested one, so the arm slides along the workspace edge.
+
+    "Allowed" is inside the workspace, the soft limits and one `max_step` of the previous target. A point that is
+    already outside (e.g. at connect) may not go further out. "Nearest" is measured at the gripper tip: its position,
+    plus a little orientation (`SLIDE_LEVER`) and joint distance (`SLIDE_JOINT_WEIGHT`). Measured in joint angles, the
+    arm sinks to the table when it is pushed against a side limit.
+
+    The search is a few steps of sequential quadratic programming with the exact derivatives of the checked points. It
+    starts from the previous target, so the answer changes gradually. It can get stuck behind an obstacle or in a corner:
+    when the arm has settled far from the request, one more search starts at the requested pose, and when that ends much
+    nearer, the arm goes there (the detour).
+    """
+
+    def __init__(self, limits: "SafetyLimits", arm: ArmPoints):
+        self.limits = limits
+        self.arm = arm
+        self._lower, self._upper = np.array([limits.joint_limits[joint] for joint in JOINTS]).T
+        self._step = np.array([limits.max_step[joint] for joint in JOINTS])
+        self._bounds = [
+            ("xyzr".index(axis), sign, value)
+            for axis in "xyzr"
+            for side, sign in (("min", -1.0), ("max", 1.0))
+            if (value := getattr(limits.workspace, f"{axis}_{side}")) is not None
+        ]
+        self.reset()
+
+    def reset(self) -> None:
+        """Forget the previous answers, e.g. because the arm is not where the last command left it."""
+        self._sliding = False
+        self._detour: np.ndarray | None = None
+        self._detour_tried: np.ndarray | None = None  # the request a detour was searched for
+
+    def target(
+        self,
+        previous: Mapping[str, float],
+        requested: Mapping[str, float],
+        budget_s: float = SLIDE_BUDGET_S,
+    ) -> tuple[dict[str, float], bool] | None:
+        """The joint targets to send, and whether the workspace changed them. None when nothing was found in `budget_s`.
+
+        previous: the last target of every joint, by joint name (radians). requested: the joints to move and where to.
+        Only those joints move; the result has the same joints.
+        """
+        deadline = time.perf_counter() + budget_s
+        start = np.array([previous[joint] for joint in JOINTS], dtype=float)
+        moving = np.array([joint in requested for joint in JOINTS])
+        wanted = np.array([requested.get(joint, previous[joint]) for joint in JOINTS], dtype=float)
+        request = np.where(moving, np.clip(wanted, self._lower, self._upper), start)
+        low = np.clip(self._lower, start - self._step, start + self._step)
+        high = np.clip(self._upper, start - self._step, start + self._step)
+        direct = np.where(moving, np.clip(request, low, high), start)
+
+        if self._detour_tried is not None and np.abs(request - self._detour_tried)[:-1].max() > DETOUR_MOVED:
+            self._detour = self._detour_tried = None
+        goal = request
+        if self._detour is not None:
+            goal = np.append(self._detour[:-1], request[-1])
+            direct = np.append(np.clip(goal, low, high)[:-1], direct[-1])
+
+        outside = self._outside(start)
+        allowed = np.where(outside > 0.0, outside + WORKSPACE_TOLERANCE, 0.0)
+        arm_goal = np.append(goal[:-1], start[-1])  # the gripper joint is handled after the arm
+        reachable = self._fits(arm_goal, allowed)
+        # While it slides towards a pose outside the workspace, joint steps towards that pose and the slide back would
+        # alternate; so then every target comes from the search.
+        if (reachable or not self._sliding) and not leaves_workspace(
+            self._named(start), self._named(direct), self.limits.workspace, self.arm
+        ):
+            self._sliding = self._detour is not None
+            answer = direct
+        else:
+            self._sliding = True
+            answer = self._slide(start, arm_goal, direct[-1], low, high, moving, allowed, reachable, deadline)
+            if answer is None:
+                return None
+        self._update_detour(start, answer, request, moving, deadline)
+        changed = self._sliding or self._detour is not None
+        return {joint: float(value) for joint, value in zip(JOINTS, answer, strict=True) if joint in requested}, changed
+
+    def _slide(self, start, goal, gripper, low, high, moving, allowed, reachable, deadline) -> np.ndarray | None:
+        arm_joints = moving.copy()
+        arm_joints[-1] = False
+        # A pose the arm can have is approached in joint angles, which gets there whenever nothing is in between.
+        # Otherwise the tip gets as near as it can.
+        pose = None if reachable else self._tip(goal)
+        answer = self._search(start, pose, goal, low, high, arm_joints, allowed, deadline)[0]
+        if answer is None or gripper == start[-1]:
+            return answer
+        with_gripper = np.append(answer[:-1], gripper)
+        if self._fits(with_gripper, allowed):
+            return with_gripper
+        if gripper < start[-1]:  # closing may move the arm, e.g. up when the jaw swings down; opening may not
+            lifted = self._search(with_gripper, pose, goal, low, high, arm_joints, allowed, deadline)[0]
+            if lifted is not None:
+                return lifted
+        fits, does_not = start[-1], gripper
+        for _ in range(GRIPPER_BISECTIONS):
+            with_gripper[-1] = (fits + does_not) / 2
+            if self._fits(with_gripper, allowed):
+                fits = with_gripper[-1]
+            else:
+                does_not = with_gripper[-1]
+        with_gripper[-1] = fits
+        return with_gripper
+
+    def _update_detour(self, start, answer, request, moving, deadline) -> None:
+        """Start a detour when the arm has settled far from the request, and end it when the arm has settled there."""
+        if not self._sliding or np.abs(answer - start).max() > SETTLED:
+            return
+        if self._detour is not None:
+            self._detour = None  # arrived, or stuck on the way
+            return
+        if self._detour_tried is not None:
+            return
+        goal = np.append(request[:-1], answer[-1])
+        pose = self._tip(goal)
+        distance = self._distance(self._tip(answer), pose, answer, goal)
+        if distance < DETOUR_DISTANCE**2:
+            return
+        self._detour_tried = request.copy()
+        joints = moving.copy()
+        joints[-1] = False
+        found, left = self._search(goal, pose, goal, self._lower, self._upper, joints, 0.0, deadline)
+        if found is not None and left < DETOUR_GAIN**2 * distance:
+            self._detour = found
+
+    def _search(self, start, pose, goal, low, high, joints, allowed, deadline) -> tuple[np.ndarray | None, float]:
+        """The allowed joint positions nearest to `goal`, searched from `start`, and their squared distance.
+
+        pose: the tip pose of `goal` to get near to; None to measure the distance in joint angles. Only `joints` move.
+        (None, inf) when no allowed position was found before the `deadline`.
+        """
+        best, least = None, math.inf
+        free = np.flatnonzero(joints)
+        if not len(free):
+            return (start, 0.0) if self._fits(start, allowed) else (None, math.inf)
+        identity = np.eye(len(free))
+        x = start
+        for _ in range(SLIDE_ITERATIONS):
+            positions, derivatives, tip, tip_derivatives = self.arm.tip_jacobian(self._named(x), SLIDE_LEVER)
+            outside = self._outside_at(positions)
+            distance = self._distance(tip, pose, x, goal)
+            if (outside <= allowed).all():
+                converged = distance >= least * (1 - 1e-3) - 1e-10
+                if distance < least:
+                    best, least = x, distance
+                if converged:
+                    break
+            if time.perf_counter() > deadline:
+                break
+            if pose is None:
+                hessian, gradient = identity, (goal - x)[free]
+            else:
+                moves = tip_derivatives[:, free]
+                hessian = moves.T @ moves + SLIDE_JOINT_WEIGHT**2 * identity
+                gradient = moves.T @ (pose - tip) + SLIDE_JOINT_WEIGHT**2 * (goal - x)[free]
+            room = allowed - outside
+            near = room < SLIDE_NEAR
+            rows = np.vstack([self._outside_derivatives(positions, derivatives)[near][:, free], identity, -identity])
+            limits = np.concatenate([room[near] - SLIDE_MARGIN, (high - x)[free], (x - low)[free]])
+            step = _solve_qp(hessian, gradient, rows, limits)
+            if step is None or (best is not None and np.abs(step).max() < 1e-5):
+                break
+            x = x.copy()
+            x[free] = np.clip(x[free] + step, low[free], high[free])
+        return best, least
+
+    @staticmethod
+    def _named(x: np.ndarray) -> dict[str, float]:
+        return dict(zip(JOINTS, x.tolist(), strict=True))
+
+    def _tip(self, x: np.ndarray) -> np.ndarray:
+        return self.arm.tip_jacobian(self._named(x), SLIDE_LEVER)[2]
+
+    @staticmethod
+    def _distance(tip, pose, x, goal) -> float:
+        """The squared distance `_search` minimises: in metres at the tip, or in radians without a `pose`."""
+        joints = float(((x - goal) ** 2).sum())
+        return joints if pose is None else float(((tip - pose) ** 2).sum()) + SLIDE_JOINT_WEIGHT**2 * joints
+
+    def _fits(self, x: np.ndarray, allowed) -> bool:
+        return bool((self._outside(x) <= allowed).all())
+
+    def _outside(self, x: np.ndarray) -> np.ndarray:
+        return self._outside_at(self.arm.position_array(self._named(x)))
+
+    def _outside_at(self, positions: np.ndarray) -> np.ndarray:
+        """How far every point's sphere is past every bound (bounds, points); negative inside."""
+        x, y, z = positions.T
+        along = (x, y, z, np.hypot(x, y))
+        return np.array([sign * (along[axis] - value) + self.arm.radii for axis, sign, value in self._bounds])
+
+    def _outside_derivatives(self, positions: np.ndarray, derivatives: np.ndarray) -> np.ndarray:
+        """The derivatives of `_outside_at` per joint (bounds, points, joints)."""
+        r = np.maximum(np.hypot(positions[:, 0], positions[:, 1]), 1e-9)[:, None]
+        radial = (positions[:, 0, None] * derivatives[:, 0] + positions[:, 1, None] * derivatives[:, 1]) / r
+        along = (derivatives[:, 0], derivatives[:, 1], derivatives[:, 2], radial)
+        return np.array([sign * along[axis] for axis, sign, _ in self._bounds])
+
+
 def save_rest_pose(pose: Mapping[str, float], path: Path = SAFETY_CONFIG_PATH) -> tuple[dict[str, float], list[str]]:
     """Store `pose` ({joint: radians}, e.g. measured on the real arm) as `rest_pose` in the safety file `path`.
 
@@ -334,7 +607,7 @@ class SafeFollower:
         `self.limits.workspace` is the one in use.
 
     `last_clipped` maps `"<joint>.pos"` -> (requested, sent) for the joints the last command changed. `last_held` is
-    True when the last command was held because it would have left the workspace.
+    True when the workspace changed the last command: the arm slid along its edge, or was held there.
 
     `disconnect()` moves the arm to `limits.rest_pose` first (`rest()`); `disconnect(rest=False)` skips that.
     """
@@ -346,6 +619,7 @@ class SafeFollower:
         self.last_clipped: dict[str, tuple[float, float]] = {}
         self.last_held = False
         self._arm = ArmPoints()
+        self._slider = WorkspaceSlider(self.limits, self._arm)
         self._goal: dict[str, float] | None = None  # joint -> last target sent (radians)
         self._last_warning = -math.inf
 
@@ -366,6 +640,7 @@ class SafeFollower:
         self.robot.connect()
         obs = self.robot.get_observation()
         self._goal = {joint: float(obs[f"{joint}{SUFFIX}"]) for joint in JOINTS}
+        self._slider.reset()
         self.last_clipped = {}
         self.last_held = False
 
@@ -387,7 +662,7 @@ class SafeFollower:
     def rest(self, timeout_s: float = 5.0, tolerance: float = 0.05, hz: float | None = None) -> bool:
         """Move to `limits.rest_pose`, a pose where the arm can stay with torque off. Returns True when it got there.
 
-        Sends the rest pose through the same clamp, step limit and workspace hold as `send_action`, `hz` times per
+        Sends the rest pose through the same clamp, step limit and workspace limit as `send_action`, `hz` times per
         second (default `REST_HZ`), until every observed joint is within `tolerance` (rad) of it. After `timeout_s` it
         stops and logs a warning. Without a rest pose (`limits.rest_pose` is None) it does nothing and returns False.
         """
@@ -409,7 +684,7 @@ class SafeFollower:
                 return True
             if start >= deadline:
                 details = ", ".join(f"{joint} {error:.3f}" for joint, error in off.items())
-                reason = " (held at the workspace boundary)" if self.last_held else ""
+                reason = " (at the edge of the workspace)" if self.last_held else ""
                 log.warning("Did not reach the rest pose within %.1f s%s; off by (rad): %s", timeout_s, reason, details)
                 return False
             self._send(action)
@@ -419,10 +694,11 @@ class SafeFollower:
         return self.robot.get_observation()
 
     def send_action(self, action: dict[str, float]) -> dict[str, float]:
-        """Validate, clamp to the soft limits, limit the step, hold at the workspace, then forward.
+        """Validate, clamp to the soft limits, limit the step, stay inside the workspace, then forward.
 
         Returns what the robot actually sent. When the move would take the arm out of the workspace (`leaves_workspace`),
-        the joints in this action keep their previous targets: steps are small, so that is a safe place to stop.
+        the joints in this action go to the nearest targets inside it (`WorkspaceSlider`). With `workspace_limit.mode`
+        "hold", or when the search finds nothing in time, they keep their previous targets.
         Raises UnsafeActionError (and sends nothing) for an unknown key or a value that is not a finite number.
         """
         sent = self._send(action)
@@ -435,20 +711,11 @@ class SafeFollower:
             raise RuntimeError("SafeFollower is not connected; call connect() first.")
         requested = self._validate(action)
 
-        safe = {}
-        for joint, value in requested.items():
-            lower, upper = self.limits.joint_limits[joint]
-            step = self.limits.max_step[joint]
-            prev = self._goal[joint]
-            clamped = min(max(value, lower), upper)
-            safe[f"{joint}{SUFFIX}"] = prev + min(max(clamped - prev, -step), step)
-
-        proposed = self._goal | {key.removesuffix(SUFFIX): value for key, value in safe.items()}
-        self.last_held = leaves_workspace(self._goal, proposed, self.limits.workspace, self._arm)
-        if self.last_held:
-            safe = {key: self._goal[key.removesuffix(SUFFIX)] for key in safe}
-
+        targets, self.last_held = self._limit(requested)
+        safe = {f"{joint}{SUFFIX}": value for joint, value in targets.items()}
         sent = self.robot.send_action(safe)
+        if any(key in sent and not math.isclose(sent[key], value, abs_tol=1e-9) for key, value in safe.items()):
+            self._slider.reset()  # the robot changed the command: the arm isn't where the search left it
 
         self.last_clipped = {}
         for key, value in sent.items():
@@ -458,6 +725,31 @@ class SafeFollower:
             if joint in requested and not math.isclose(value, requested[joint], abs_tol=1e-9):
                 self.last_clipped[key] = (requested[joint], float(value))
         return sent
+
+    def _limit(self, requested: dict[str, float]) -> tuple[dict[str, float], bool]:
+        """The targets to send for `requested` {joint: radians}, and whether the workspace changed them."""
+        targets = {}
+        for joint, value in requested.items():
+            lower, upper = self.limits.joint_limits[joint]
+            step = self.limits.max_step[joint]
+            prev = self._goal[joint]
+            clamped = min(max(value, lower), upper)
+            targets[joint] = prev + min(max(clamped - prev, -step), step)
+        if not targets or not self.limits.workspace.bounded:
+            return targets, False
+        if self.limits.workspace_limit.mode == "slide":
+            found = self._slider.target(self._goal, requested)
+            if found is not None and not found[1]:
+                return targets, False
+            if found is not None and not self._leaves(found[0]):
+                return found
+            self._slider.reset()
+        if self._leaves(targets):
+            return {joint: self._goal[joint] for joint in targets}, True
+        return targets, False
+
+    def _leaves(self, targets: Mapping[str, float]) -> bool:
+        return leaves_workspace(self._goal, self._goal | dict(targets), self.limits.workspace, self._arm)
 
     def _validate(self, action: dict) -> dict[str, float]:
         """The action as {joint: radians}, or UnsafeActionError for the first bad entry."""
@@ -481,7 +773,7 @@ class SafeFollower:
             return
         self._last_warning = now
         details = ", ".join(f"{key} {req:.3f} -> {sent:.3f}" for key, (req, sent) in self.last_clipped.items())
-        reason = " (held at the workspace boundary)" if self.last_held else ""
+        reason = " (at the edge of the workspace)" if self.last_held else ""
         log.warning("SafeFollower limited the action%s (rad): %s", reason, details)
 
     def __enter__(self) -> Self:

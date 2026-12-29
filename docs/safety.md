@@ -40,10 +40,11 @@ On each `send_action`, in this order:
 2. **Clamp** each joint to its soft limits (`joint_limits`).
 3. **Limit the step:** the target changes by at most `max_step` compared with the last target sent. At `connect()`,
    that is the arm's current position. A far target is reached over several commands, not in one jump.
-4. **Hold at the workspace.** If the new targets would take a checked point of the arm out of the Cartesian
-   `workspace` (see below), every joint in this action keeps its previous target, and `last_held` is True. The steps
-   are small, so the previous target is a safe place to stop. If the arm is already outside (e.g. it was under the
-   table height at `connect()`), moves that don't take it further out pass, so it can always move back in.
+4. **Slide along the workspace.** If the new targets would take a checked point of the arm out of the Cartesian
+   `workspace` (see below), the nearest targets inside it are sent instead, and `last_held` is True: the workspace
+   changed this command. If the arm is already outside (e.g. it was under the table height at `connect()`), moves that
+   don't take it further out pass, so it can always move back in. See
+   [At the edge](#at-the-edge-slide-or-hold).
 5. **Forward** the result. A partial action moves only the joints it names. `last_clipped` records
    `"<joint>.pos" -> (requested, sent)` for each joint the last command changed. A warning is logged at most once per
    second.
@@ -133,7 +134,38 @@ real table, and the targets are checked, so a servo's overshoot (above) comes on
 **Setting it for your setup.** Measure the height of anything under the arm's reach relative to the table the base
 stands on (a mat, a fixture), add a margin, and set `z_min`. Use `x_min` / `y_min` / `y_max` for a wall or a
 neighbouring device, `r_max` to stay within a mat. Try it with `so101-teleop --sim`: push the leader down into the table
-and the follower stops just above it.
+and the follower stays just above it.
+
+### At the edge: slide or hold
+
+```json
+"workspace_limit": {"mode": "slide"}
+```
+
+| `mode` | When a command would leave the workspace |
+|---|---|
+| `"slide"` (default) | the arm goes to the nearest target inside it, so it follows the leader along the table or a wall |
+| `"hold"` | every joint in the command keeps its previous target, the gripper too, until a command fits again |
+
+> [!WARNING]
+> Use `"hold"` on the real arm until braking near the edge is in ([#32](https://github.com/B-ramB/so101-core/issues/32)).
+> Only the targets stay inside the workspace. A servo overshoots its target, and an arm that keeps moving along the
+> table does that more often than an arm that stops.
+
+How sliding works:
+
+- **Nearest** is measured at the gripper tip: its position, plus a little orientation and joint distance. Pressing the
+  leader 3 cm below the table leaves the follower above the same spot, with the gripper turned the same way.
+- **The gripper keeps working.** Opening stops where the jaw would leave the workspace; the arm does not move for it.
+  Closing may move the arm, e.g. lift it when the jaw swings down, but only when it doesn't fit otherwise.
+- **A partial action still moves only the joints it names.** `{"gripper.pos": 0.0}` on its own never lifts the arm: the
+  gripper closes as far as it fits.
+- **Detour.** The search starts from the previous target, so the arm moves gradually, but it can settle behind an
+  obstacle or in a corner. When it has settled more than 2 cm from the request, it also searches from the requested
+  pose, and moves there when that ends much nearer.
+- **Safety net.** The search gets 15 ms per command. Without an answer inside the workspace by then, the command is held.
+
+In a box with walls on all sides the arm can still get stuck in a corner. Move the leader back to get it out.
 
 **A task's own workspace.** A task (an RL environment, a demo script) can narrow the workspace for itself, never
 widen it:
@@ -147,7 +179,7 @@ robot.limits.workspace     # safety.json's workspace tightened by the task's: ea
 
 `SafetyLimits.with_workspace(...)` and `Workspace.tightened(...)` do the same. A task that keeps its own joint targets
 (e.g. an RL policy's action → target mapping) can apply the same rule itself with `so101.safety.leaves_workspace`,
-so `SafeFollower` never has to hold its commands.
+so `SafeFollower` never has to change its commands.
 
 ## The rest pose before torque off
 
@@ -175,10 +207,10 @@ robot.disconnect(rest=False)    # torque off right away
 ```
 
 `rest(timeout_s=5.0, tolerance=0.05)` sends `rest_pose` through the normal `send_action` path, so the soft limits,
-`max_step` and the workspace hold apply. It sends 10 commands per second (`so101.safety.REST_HZ`): with the default
+`max_step` and the workspace apply. It sends 10 commands per second (`so101.safety.REST_HZ`): with the default
 `max_step` that is at most 1.7 rad/s (≈ 100°/s), and every joint arrives within the 5 s timeout. It stops when
 every observed joint is within `tolerance` of the pose, or at the timeout with a warning naming the joints that are
-off (e.g. the arm is blocked, or the workspace holds it). If the move itself fails, e.g. because the bus failed, the
+off (e.g. the arm is blocked, or the workspace is in the way). If the move itself fails, e.g. because the bus failed, the
 error is logged and the arm is still disconnected.
 
 ### Measuring your own rest pose
@@ -211,8 +243,8 @@ mean a different real pose.
 ## What it does not protect against
 
 - **Collisions** with objects, people or the arm itself. The `workspace` covers the table (and walls, as box bounds),
-  for the checked points only: a part of the arm between them can still touch an obstacle. A held command stops the
-  arm; it does not slide it along the boundary. Self-collision and obstacle checks are not implemented.
+  for the checked points only: a part of the arm between them can still touch an obstacle. Sliding along the
+  edge knows nothing about objects either. Self-collision and obstacle checks are not implemented.
 - **Speed over time.** `max_step` is per command, not per second.
 - **Torque off at the end.** `disconnect()` moves the arm to `rest_pose` first (see
   [above](#the-rest-pose-before-torque-off)), but the torque still goes off afterwards. If the bus fails, the move
