@@ -80,6 +80,10 @@ The soft limits are the model's joint range minus about 0.1 rad. `max_step` 0.17
 3. Read each follower joint's value (in radians) from the joint plots in Rerun at those edges.
 4. Write them, with a small margin, into `so101_config/safety.json` → `joint_limits`, and restart.
 
+To see the Cartesian workspace while you choose it, run `uv run so101-view-urdf` and edit `workspace` in `safety.json`:
+the 3D view follows. While you drive, the same view shows which bound slows the arm. See
+[visualization.md](visualization.md#the-workspace-and-its-zones).
+
 The limits bound the **targets**. The servos overshoot a target a little: in the sim, up to about 0.085 rad (5°)
 during a full-speed move into a limit. Keep a margin to anything you must not touch.
 
