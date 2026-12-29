@@ -55,11 +55,13 @@ def test_real_needs_only_the_follower(monkeypatch):
     monkeypatch.setattr(so101.config, "load_config", lambda roles: requested_roles.append(roles) or config)
     monkeypatch.setattr(so101.hardware.devices, "make_follower_device", fake_device)
 
-    arm = make_follower("real", camera=True, workspace=Workspace(z_min=0.05))
+    arm = make_follower("real", camera=True, workspace=Workspace(z_min=0.05), control_hz=60)
 
     assert requested_roles == [("follower",)]
     assert isinstance(arm, SafeFollower)
     assert arm.limits.workspace.z_min == 0.05
+    assert arm._slider.brake == arm.limits.workspace_limit.brake > 0
+    assert arm.control_hz == 60
     (cfg, use_camera, _calibration), = devices
     assert cfg is config and use_camera
 
@@ -77,7 +79,8 @@ def test_sim_is_wrapped_in_safe_follower(mujoco_follower):
     arm = make_follower("sim", control_hz=50)
     assert isinstance(arm, SafeFollower)
     assert isinstance(arm.robot, mujoco_follower)
-    assert arm.robot.control_hz == 50
+    assert arm.robot.control_hz == arm.control_hz == 50
+    assert arm._slider.brake > 0
     assert not arm.is_connected  # connected by `with`
 
 

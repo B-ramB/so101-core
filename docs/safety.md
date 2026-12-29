@@ -44,7 +44,8 @@ On each `send_action`, in this order:
    `workspace` (see below), the nearest targets inside it are sent instead, and `last_held` is True: the workspace
    changed this command. If the arm is already outside (e.g. it was under the table height at `connect()`), moves that
    don't take it further out pass, so it can always move back in. See
-   [At the edge](#at-the-edge-slide-or-hold).
+   [At the edge](#at-the-edge-slide-or-hold). With the brake on, the arm also slows down near the edge, see
+   [Braking](#braking-near-the-edge).
 5. **Forward** the result. A partial action moves only the joints it names. `last_clipped` records
    `"<joint>.pos" -> (requested, sent)` for each joint the last command changed. A warning is logged at most once per
    second.
@@ -139,18 +140,13 @@ and the follower stays just above it.
 ### At the edge: slide or hold
 
 ```json
-"workspace_limit": {"mode": "slide"}
+"workspace_limit": {"mode": "slide", "brake": 0.15}
 ```
 
 | `mode` | When a command would leave the workspace |
 |---|---|
 | `"slide"` (default) | the arm goes to the nearest target inside it, so it follows the leader along the table or a wall |
 | `"hold"` | every joint in the command keeps its previous target, the gripper too, until a command fits again |
-
-> [!WARNING]
-> Use `"hold"` on the real arm until braking near the edge is in ([#32](https://github.com/B-ramB/so101-core/issues/32)).
-> Only the targets stay inside the workspace. A servo overshoots its target, and an arm that keeps moving along the
-> table does that more often than an arm that stops.
 
 How sliding works:
 
@@ -164,6 +160,7 @@ How sliding works:
   obstacle or in a corner. When it has settled more than 2 cm from the request, it also searches from the requested
   pose, and moves there when that ends much nearer.
 - **Safety net.** The search gets 15 ms per command. Without an answer inside the workspace by then, the command is held.
+  After a search that took too long the next one covers a smaller step, so a slow computer makes the arm slower.
 
 In a box with walls on all sides the arm can still get stuck in a corner. Move the leader back to get it out.
 
@@ -180,6 +177,38 @@ robot.limits.workspace     # safety.json's workspace tightened by the task's: ea
 `SafetyLimits.with_workspace(...)` and `Workspace.tightened(...)` do the same. A task that keeps its own joint targets
 (e.g. an RL policy's action → target mapping) can apply the same rule itself with `so101.safety.leaves_workspace`,
 so `SafeFollower` never has to change its commands.
+
+### Braking near the edge
+
+Only the targets are kept inside the workspace. The servos lag behind a fast target and then overshoot it, so without
+a brake an arm that is dragged fast along the table touches it. `so101-teleop` and `make_follower` therefore slow the
+arm down near the edge:
+
+- **Distance.** One command may take away at most `brake` (15 %) of the distance left between a checked point and a
+  bound. The arm slows down gradually and does not bounce at the edge.
+- **Joint speed.** At the edge no arm joint moves faster than 1 rad/s (57°/s), and 0.3 rad/s more for every cm of
+  distance. Past that, all arm joints slow down by the same factor.
+- **Moving away** from the edge is not slowed. The gripper joint has no speed limit of its own.
+
+| `brake` | |
+|---|---|
+| `0` | off: the arm stops at the edge at full speed |
+| `0.15` (default) | in the sim, moving the leader down at 30 cm/s, the arm reaches the edge after about 0.8 s |
+| lower, e.g. `0.08` | smoother but slower |
+| higher, e.g. `0.3` | faster, with more overshoot |
+
+`brake` is given for 30 commands per second and scaled to the actual rate (`--hz`, or `control_hz`), so the arm brakes
+about the same at 60 Hz. It is ignored with `"mode": "hold"`.
+
+In the sim, dragging the gripper along the table with the leader 3 cm below it, at 10 to 90 cm/s, touched the table in
+none of 108 drags. Without the brake it did in 71, with up to 219 N. The real servos can lag more than the simulated
+ones: start slowly, and raise `z_min` if the gripper still touches.
+
+A `SafeFollower` you create yourself does not brake, so a policy trained without it behaves the same. Turn it on with:
+
+```python
+SafeFollower(follower, brake=True, control_hz=50)   # control_hz: how often you call send_action (default: 30, or the sim's rate)
+```
 
 ## The rest pose before torque off
 
@@ -245,7 +274,8 @@ mean a different real pose.
 - **Collisions** with objects, people or the arm itself. The `workspace` covers the table (and walls, as box bounds),
   for the checked points only: a part of the arm between them can still touch an obstacle. Sliding along the
   edge knows nothing about objects either. Self-collision and obstacle checks are not implemented.
-- **Speed over time.** `max_step` is per command, not per second.
+- **Speed over time.** `max_step` is per command, not per second. Only the [brake](#braking-near-the-edge) near the edge
+  of the workspace takes the time between commands into account.
 - **Torque off at the end.** `disconnect()` moves the arm to `rest_pose` first (see
   [above](#the-rest-pose-before-torque-off)), but the torque still goes off afterwards. If the bus fails, the move
   fails too and the arm drops. A rest pose that is not stable without torque, a move blocked by an obstacle (it
