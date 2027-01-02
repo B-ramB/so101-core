@@ -11,8 +11,9 @@ Steps:
   3. If needed, calibrate both arms. Files are saved as
      so101_config/calibration/leader_arm_<date>.json and follower_arm_<date>.json.
   4. Save the result to so101_config/arm_config.json.
-  5. Measure the height of the table (rest the follower's gripper on it by hand) and store it as
-     so101_config/safety.json -> workspace.z_min, so the arm touches it gently.
+  5. Measure the table: rest the follower's gripper on it by hand, at the corners of the area where you want to pick
+     and place. Its height goes into so101_config/safety.json -> workspace.z_min, so the arm touches it gently. The
+     corners go into so101_config/placement_area.json.
   6. Record the follower's rest pose (fold it by hand) into so101_config/safety.json -> rest_pose: where the arm
      moves before its torque goes off.
   7. Print the so101-teleop command.
@@ -24,7 +25,7 @@ The folder can be changed with the SO101_HOME environment variable.
 
 Run with:
     uv run so101-setup
-    uv run so101-setup --table         # only measure the height of the table (needs arm_config.json)
+    uv run so101-setup --table         # only measure the table and the placement area (needs arm_config.json)
     uv run so101-setup --rest-pose     # only record the follower's rest pose (needs arm_config.json)
 """
 
@@ -142,7 +143,7 @@ def main() -> None:
 
     # Before the rest pose, which is checked against the new z_min.
     if ask_yes_no(
-        f"\nMeasure the height of the table, by resting the follower's gripper on it, into {pretty(SAFETY_CONFIG_PATH)}?",
+        "\nMeasure the height of the table and the placement area, by resting the follower's gripper on it?",
         default=calibrated_follower,
     ):
         setup_table(config)
@@ -169,7 +170,7 @@ def run() -> None:
     """Entry point of `so101-setup`."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
-        "--table", action="store_true", help="only measure the height of the table into so101_config/safety.json"
+        "--table", action="store_true", help="only measure the height of the table and the placement area"
     )
     parser.add_argument(
         "--rest-pose", action="store_true", help="only record the follower's rest pose into so101_config/safety.json"

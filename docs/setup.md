@@ -25,10 +25,12 @@ uv run so101-setup
    `follower_arm_<YYYY-MM-DD>.json`. During calibration you hold each arm in the **middle of its range of motion**:
    this is the mid stance used by `so101-view-urdf`.
 5. Writes the ports, calibration ids and camera to `so101_config/arm_config.json`.
-6. Measures the **height of the table** and stores it as `z_min` in `so101_config/safety.json`, so the fingertips touch
-   the table gently. You hold the arm, its torque turns off, and you rest the gripper on the table at five spots. Run
-   only this step with `uv run so101-setup --table`, e.g. when the arm or the table moved. See
-   [safety.md](safety.md#measuring-the-table).
+6. Measures the **table**. You hold the arm, its torque turns off, and you rest the gripper on the table at the four
+   corners of the area where you want to pick and place, and in its middle. Run only this step with
+   `uv run so101-setup --table`, e.g. when the arm or the table moved. It asks before it stores each of the two results:
+   - the height of the table, as `z_min` in `so101_config/safety.json`, so the fingertips touch the table gently. See
+     [safety.md](safety.md#measuring-the-table);
+   - the corners, in `so101_config/placement_area.json`. See [below](#the-placement-area).
 7. Records the follower's **rest pose** into `so101_config/safety.json` → `rest_pose`: the pose `so101-teleop` moves
    the follower to before its torque goes off, so it doesn't drop. You hold the arm, its torque turns off, you fold
    it by hand onto its base and press Enter. Run only this step with `uv run so101-setup --rest-pose`.
@@ -61,6 +63,28 @@ uv run lerobot-calibrate \
     --robot.calibration_dir=so101_config/calibration
 ```
 </details>
+
+## The placement area
+
+The part of the table where you pick things up and put them down: the four corners from `uv run so101-setup --table`.
+**It is not a limit.** `SafeFollower` ignores it and the arm may move outside it; the
+[workspace](safety.md#the-workspace-keeping-the-arm-off-the-table) in `safety.json` is what limits the arm. Use the area in your own code, e.g. to choose where an
+object goes:
+
+```python
+from so101.placement import PlacementArea
+
+area = PlacementArea.load()     # so101_config/placement_area.json
+area.corners                    # four (x, y, z) in metres in the base frame, counterclockwise seen from above
+area.contains(0.25, 0.05)       # is this x, y inside?
+```
+
+- **Any four-sided shape** works, and the order of the corners doesn't matter. Corners less than 3 cm apart, or one that
+  lies between the others, are refused.
+- **Reach.** By hand you can put the arm where it can't go by itself. It warns when a corner is outside your joint limits
+  or workspace.
+- **Lifting needs more reach than touching.** With the gripper within 23° of straight down, the stock arm reaches the
+  table up to about 37 cm in front of the base's origin, but 10 cm above the table only from about 16 to 34 cm.
 
 ## Serial port access without sudo
 
