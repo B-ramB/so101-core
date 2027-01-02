@@ -74,7 +74,7 @@ def test_cleanup_keeps_the_calibration_and_usb_config_in_use(replies):
 @pytest.fixture
 def hardware(tmp_path, monkeypatch):
     """Replace every step of so101-setup that needs the arms, the camera or the network. Returns the calls made."""
-    calls = {"calibrated": [], "fetched": 0, "rest_pose": []}
+    calls = {"calibrated": [], "fetched": 0, "steps": []}
     ports = {}
     for role in ("leader", "follower"):
         ports[role] = tmp_path / f"tty_{role}"
@@ -92,14 +92,16 @@ def hardware(tmp_path, monkeypatch):
     monkeypatch.setattr(setup, "fetch_urdfs", fetch_urdfs)
     monkeypatch.setattr(setup, "setup_usb", lambda day: usb)
     monkeypatch.setattr(setup, "run_calibration", run_calibration)
-    monkeypatch.setattr(setup, "setup_rest_pose", lambda config: calls["rest_pose"].append(config))
+    monkeypatch.setattr(setup, "setup_table", lambda config: calls["steps"].append(("table", config)))
+    monkeypatch.setattr(setup, "setup_rest_pose", lambda config: calls["steps"].append(("rest_pose", config)))
     monkeypatch.setattr("so101.hardware.ports.ensure_port_access", lambda port: None)
     calls["usb"] = usb
     return calls
 
 
 def test_fresh_setup_calibrates_both_arms_and_saves_the_config(hardware, replies, capsys):
-    asked = replies(False, True)  # no existing calibration files; record the rest pose; nothing to clean up afterwards
+    # No existing calibration files; measure the table; record the rest pose; nothing to clean up afterwards.
+    asked = replies(False, True, True)
     setup.main()
 
     today = date.today().isoformat()
@@ -114,8 +116,9 @@ def test_fresh_setup_calibrates_both_arms_and_saves_the_config(hardware, replies
     assert config["follower"] == {"type": "so101_follower", "port": usb["follower_port"], "id": follower_id}
     assert config["camera"] is None
     assert load_config() == config  # what setup writes is what teleop accepts
-    assert asked[1].startswith("\nRecord the follower's rest pose")
-    assert hardware["rest_pose"] == [config]
+    assert asked[1].startswith("\nMeasure the height of the table")
+    assert asked[2].startswith("\nRecord the follower's rest pose")
+    assert hardware["steps"] == [("table", config), ("rest_pose", config)]  # the rest pose is checked against z_min
 
     out = capsys.readouterr().out
     assert "    uv run so101-teleop\n" in out
@@ -128,17 +131,30 @@ def test_setup_with_existing_calibration_files_only_sets_up_usb(hardware, replie
         CALIBRATION_DIR.mkdir(parents=True, exist_ok=True)
         (CALIBRATION_DIR / f"{role}_arm_2026-11-08.json").write_text("{}")
 
-    replies(True, False)  # the calibration files are already present; don't record a rest pose
+    replies(True, False, False)  # the calibration files are already present; no table, no rest pose
     setup.main()
 
     assert hardware["calibrated"] == []
-    assert hardware["rest_pose"] == []
+    assert hardware["steps"] == []
     assert json.loads(CONFIG_PATH.read_text())["leader"]["id"] == "leader_arm_2026-11-08"
 
 
 def test_setup_offers_to_download_missing_urdfs(hardware, replies, monkeypatch):
     monkeypatch.setattr(setup, "urdfs_present", lambda: False)
-    asked = replies(True, False, False)  # download: yes; existing calibration files: no; rest pose: no
+    asked = replies(True, False, False, False)  # download: yes; existing calibration files, table, rest pose: no
     setup.main()
     assert hardware["fetched"] == 1
     assert asked[0].startswith("No SO-101 URDFs")
+
+
+@pytest.mark.parametrize(
+    ("flags", "steps"),
+    [(["--table"], ["table"]), (["--rest-pose"], ["rest_pose"]), (["--rest-pose", "--table"], ["table", "rest_pose"])],
+)
+def test_the_flags_run_only_their_step(hardware, monkeypatch, flags, steps):
+    config = {"follower": {"port": "/dev/follower"}}
+    monkeypatch.setattr(setup, "load_config", lambda roles: {("follower",): config}[roles])
+    monkeypatch.setattr("sys.argv", ["so101-setup", *flags])
+    setup.run()
+    assert hardware["steps"] == [(step, config) for step in steps]
+    assert hardware["calibrated"] == []

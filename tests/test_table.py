@@ -1,30 +1,69 @@
-"""so101.table and so101-measure-table: tapping the table in the sim, and storing what was found.
-
-The sim tests need the `sim` extra and the URDFs, like test_sim_follower.py; the model is generated into a temp dir.
-"""
+"""so101.hardware.table: measuring the height of the table with a fake limp follower (no hardware)."""
 
 import json
 from dataclasses import replace
 
 import pytest
+from scipy.optimize import brentq
 
-import so101.cli.measure_table as cli
 from so101.conventions import JOINTS
+from so101.hardware.table import PLACES, Spot, recommended_z_min, record_table, save_z_min, table_height, unevenness
+from so101.kinematics import ArmPoints
 from so101.safety import SafetyLimits, WorkspaceLimit
-from so101.table import (
-    Spot,
-    TableNotFoundError,
-    measure_table,
-    recommended_z_min,
-    save_z_min,
-    table_height,
-    unevenness,
-)
-from so101.utils.paths import CONFIG_DIR_NAME, find_project_root
 
-URDF = find_project_root() / CONFIG_DIR_NAME / "urdf" / "so101_new_calib.urdf"
+ARM = ArmPoints()
 LIMITS = SafetyLimits.defaults()
-SPOTS = [Spot(0.2, 0.0, 0.001), Spot(0.3, 0.0, 0.0034), Spot(0.3, 0.1, None)]
+SPOTS = [Spot(0.2, 0.0, 0.001), Spot(0.3, 0.0, 0.0034), Spot(0.3, 0.1, 0.002)]
+FOLDED_UP = dict(zip(JOINTS, (0.0, 0.0, 0.0, -1.5, 0.0, 0.0), strict=True))  # the gripper points up
+
+
+def resting_at(height, pan=0.0, elbow=0.3):
+    """A pose with the closed gripper pointing down and its lowest point at `height` (m)."""
+
+    def pose(lift):
+        return dict(zip(JOINTS, (pan, lift, elbow, 1.5708 - lift - elbow, 0.0, 0.0), strict=True))
+
+    def above(lift):
+        return float((ARM.position_array(pose(lift))[:, 2] - ARM.radii).min()) - height
+
+    return pose(brentq(above, -1.0, 0.8))
+
+
+class LimpFollower:
+    """Reports `poses` (radians), one per reading, and records the order of the calls."""
+
+    def __init__(self, poses):
+        self.poses, self.calls = list(poses), []
+
+    def connect(self):
+        self.calls.append("connect")
+
+    def disable_torque(self):
+        self.calls.append("disable_torque")
+
+    def get_observation(self):
+        self.calls.append("read")
+        return {f"{joint}.pos": value for joint, value in self.poses.pop(0).items()}
+
+    def disconnect(self):
+        self.calls.append("disconnect")
+
+    def wait(self, prompt):
+        self.calls.append("wait")
+        return ""
+
+
+def measure(path, heights, answer=None):
+    """Run `record_table` on spots of these `heights`; `answer` None accepts the default. Returns (z_min, the default)."""
+    pans, elbows = (-0.5, 0.5, 0.0, -0.5, 0.5), (0.6, 0.6, 0.3, -0.3, -0.3)
+    follower = LimpFollower(map(resting_at, heights, pans, elbows))
+    defaults = []
+
+    def confirm(question, default):
+        defaults.append(default)
+        return default if answer is None else answer
+
+    return record_table(follower, path, wait=follower.wait, confirm=confirm), defaults[0]
 
 
 def test_the_highest_spot_counts():
@@ -43,105 +82,54 @@ def test_save_z_min_keeps_the_other_settings(tmp_path):
     assert SafetyLimits.load(path).workspace.z_min == 0.0134
 
 
-@pytest.mark.parametrize(("answers", "stored"), [(["y", "n"], False), (["y", ""], False), (["y", "y"], True)])
-def test_nothing_is_written_without_confirmation(tmp_path, monkeypatch, capsys, answers, stored):
-    path, answers = tmp_path / "safety.json", iter(answers)
-    monkeypatch.setattr(cli, "SAFETY_CONFIG_PATH", path)
-    monkeypatch.setattr(cli, "save_z_min", lambda z_min: save_z_min(z_min, path))
-    monkeypatch.setattr(cli, "make_robot", lambda sim: object())
-    monkeypatch.setattr(cli, "measure_table", lambda robot, limits, hz, report: SPOTS)
-    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
-    monkeypatch.setattr("sys.argv", ["so101-measure-table", "--sim"])
-    cli.main()
-    assert path.exists() == stored
-    assert "some spots had no table" in capsys.readouterr().out
-    if stored:
-        assert SafetyLimits.load(path).workspace.z_min == pytest.approx(0.0134)
+def test_stores_the_height_of_the_highest_spot(tmp_path):
+    path = tmp_path / "safety.json"
+    z_min, default = measure(path, (-0.002, -0.001, 0.0, 0.0012, 0.001))
+    assert default is True
+    assert z_min == pytest.approx(0.0112, abs=1e-4)
+    assert SafetyLimits.load(path).workspace.z_min == z_min
 
 
-def test_nothing_moves_before_the_table_is_clear(monkeypatch):
-    monkeypatch.setattr(cli, "make_robot", lambda sim: pytest.fail("moved"))
-    monkeypatch.setattr("builtins.input", lambda prompt: "")
-    monkeypatch.setattr("sys.argv", ["so101-measure-table"])
-    with pytest.raises(SystemExit, match="Nothing was moved"):
-        cli.main()
+def test_the_torque_goes_off_only_after_the_user_holds_the_arm(tmp_path):
+    follower = LimpFollower([resting_at(0.0)] * len(PLACES))
+    record_table(follower, tmp_path / "safety.json", wait=follower.wait, confirm=lambda question, default: False)
+    readings = ["wait", "read"] * len(PLACES)
+    assert follower.calls == ["connect", "wait", "disable_torque", *readings, "disconnect"]
 
 
-# --- In the sim -----------------------------------------------------------------------------------------------------
+def test_nothing_is_written_without_confirmation(tmp_path):
+    path = tmp_path / "safety.json"
+    path.write_text('{"workspace": {"z_min": 0.02}}')
+    assert measure(path, [0.0] * 5, answer=False)[0] is None
+    assert path.read_text() == '{"workspace": {"z_min": 0.02}}'
 
 
-@pytest.fixture(scope="module")
-def model_dir(tmp_path_factory):
-    pytest.importorskip("mujoco")
-    from so101.sim.model import ensure_model
-
-    if not URDF.exists():
-        pytest.skip(f"no URDF at {URDF}; run `uv run so101-fetch-urdfs`")
-    return ensure_model(URDF, tmp_path_factory.mktemp("mujoco"))
-
-
-def sim_with_table(model_dir, height, offsets=None):
-    """The sim arm with its table at `height` (m), and joints that are `offsets` {joint: radians} off."""
-    from so101.sim.follower import MujocoFollower
-
-    offsets = {f"{joint}.pos": value for joint, value in (offsets or {}).items()}
-
-    class Miscalibrated(MujocoFollower):
-        def get_observation(self):
-            return {key: value + offsets.get(key, 0.0) for key, value in super().get_observation().items()}
-
-        def send_action(self, action):
-            sent = super().send_action({key: value - offsets.get(key, 0.0) for key, value in action.items()})
-            return {key: value + offsets.get(key, 0.0) for key, value in sent.items()}
-
-    text = (model_dir / "scene_table.xml").read_text()
-    assert 'pos="0 0 0"' in text
-    scene = f"table_{height}.xml"
-    (model_dir / scene).write_text(text.replace('pos="0 0 0"', f'pos="0 0 {height}"'))
-    return Miscalibrated(control_hz=30, scene=scene, urdf=URDF, dest=model_dir)
+@pytest.mark.parametrize(
+    ("heights", "warning"),
+    [((0.0, 0.0, 0.0, 0.0, 0.006), "the spots differ a lot"), ([0.05] * 5, "more than 3 cm from the bottom")],
+)
+def test_a_doubtful_result_is_not_stored_by_default(tmp_path, capsys, heights, warning):
+    z_min, default = measure(tmp_path / "safety.json", heights)
+    assert (z_min, default) == (None, False)
+    assert warning in capsys.readouterr().out
 
 
-@pytest.mark.sim
-@pytest.mark.parametrize("height", [-0.0024, 0.0, 0.005])
-def test_the_table_is_found_within_2_mm(model_dir, height):
-    robot, seen = sim_with_table(model_dir, height), []
-    spots = measure_table(robot, LIMITS, pace=False, report=seen.append)
-    assert seen == spots
-    assert len(spots) == 9
-    for spot in spots:
-        assert spot.height == pytest.approx(height, abs=2e-3)
-    assert not robot.is_connected
+def test_asks_again_when_a_fingertip_is_not_the_lowest_point(tmp_path, capsys):
+    follower = LimpFollower([FOLDED_UP, *[resting_at(0.0)] * len(PLACES)])
+    z_min = record_table(follower, tmp_path / "safety.json", follower.wait, confirm=lambda question, default: default)
+    assert z_min == pytest.approx(0.01, abs=1e-4)
+    assert follower.poses == []
+    assert capsys.readouterr().out.count("Not measured") == 1
 
 
-@pytest.mark.sim
-def test_a_joint_that_is_off_gives_uneven_spots(model_dir):
-    spots = measure_table(sim_with_table(model_dir, 0.0, {"shoulder_lift": 0.026}), LIMITS, pace=False)
-    assert unevenness(spots) > 2e-3
-    assert table_height(spots) == max(spot.height for spot in spots)
+def test_disconnects_when_the_user_aborts(tmp_path):
+    path, follower = tmp_path / "safety.json", LimpFollower([])
+    path.write_text("{}")
 
+    def abort(prompt):
+        raise KeyboardInterrupt
 
-@pytest.mark.sim
-def test_a_missing_table_is_an_error_and_the_arm_stops_3_cm_below(model_dir):
-    from so101.kinematics import ArmPoints
-
-    arm, lowest = ArmPoints(), []
-    robot = sim_with_table(model_dir, -1.0)
-    send = robot.send_action
-
-    def watched(action):
-        lowest.append(arm.position_array({joint: action[f"{joint}.pos"] for joint in JOINTS})[:, 2].min())
-        return send(action)
-
-    robot.send_action = watched
-    with pytest.raises(TableNotFoundError, match="No table"):
-        measure_table(robot, LIMITS, pace=False)
-    assert -0.03 - 1e-4 <= min(lowest) < -0.029
-    assert not robot.is_connected
-
-
-@pytest.mark.sim
-def test_the_other_bounds_still_apply(model_dir):
-    limits = replace(LIMITS, workspace=replace(LIMITS.workspace, r_max=0.3))
-    spots = measure_table(sim_with_table(model_dir, 0.0), limits, pace=False)
-    assert 0 < len(spots) < 9
-    assert all(spot.x**2 + spot.y**2 < 0.3**2 for spot in spots)
+    with pytest.raises(KeyboardInterrupt):
+        record_table(follower, path, wait=abort)
+    assert follower.calls == ["connect", "disconnect"]
+    assert path.read_text() == "{}"

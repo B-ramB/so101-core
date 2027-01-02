@@ -25,22 +25,18 @@ uv run so101-setup
    `follower_arm_<YYYY-MM-DD>.json`. During calibration you hold each arm in the **middle of its range of motion**:
    this is the mid stance used by `so101-view-urdf`.
 5. Writes the ports, calibration ids and camera to `so101_config/arm_config.json`.
-6. Records the follower's **rest pose** into `so101_config/safety.json` → `rest_pose`: the pose `so101-teleop` moves
+6. Measures the **height of the table** and stores it as `z_min` in `so101_config/safety.json`, so the fingertips touch
+   the table gently. You hold the arm, its torque turns off, and you rest the gripper on the table at five spots. Run
+   only this step with `uv run so101-setup --table`, e.g. when the arm or the table moved. See
+   [safety.md](safety.md#measuring-the-table).
+7. Records the follower's **rest pose** into `so101_config/safety.json` → `rest_pose`: the pose `so101-teleop` moves
    the follower to before its torque goes off, so it doesn't drop. You hold the arm, its torque turns off, you fold
-   it by hand onto its base and press Enter. Offered (default yes) right after a new follower calibration; with
-   existing calibration files it is asked with default no. Run only this step with `uv run so101-setup --rest-pose`.
+   it by hand onto its base and press Enter. Run only this step with `uv run so101-setup --rest-pose`.
    See [safety.md](safety.md#the-rest-pose-before-torque-off).
-7. Offers to delete unused calibration and USB files, and prints the `so101-teleop` command to start teleoperating.
+8. Offers to delete unused calibration and USB files, and prints the `so101-teleop` command to start teleoperating.
 
-## Measure the table: `so101-measure-table`
-
-```bash
-uv run so101-measure-table
-```
-
-Do this after the calibration. The follower taps the table at a few spots and, after you confirm, stores its height as
-`z_min` in `so101_config/safety.json`, so the fingertips touch the table gently. Clear the table first. See
-[safety.md](safety.md#measuring-the-table).
+Steps 6 and 7 are offered (default yes) right after a new follower calibration; with existing calibration files they are
+asked with default no.
 
 <details>
 <summary>Manual steps (reference)</summary>
