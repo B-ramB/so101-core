@@ -243,27 +243,27 @@ safety rules (6 to 9 of 15); 5 mm did not work at all. The arm lands on the tabl
 
 ### Measuring the table
 
+`so101-setup` offers this right after the follower calibration, or run it any time with:
+
 ```bash
-uv run --extra sim so101-measure-table --sim   # try it in the sim first
-uv run so101-measure-table                     # on the real arm; only the follower has to be connected
+uv run so101-setup --table     # only the follower has to be connected
 ```
 
-The model has the table at z = 0, but the bottom of the base is 2.4 mm lower and calibration errors add more. This
-command lowers the closed gripper at 1 cm/s on 3 × 3 spots within 35 cm of the base. On the table the arm stays
-behind its target: at 3 mm more than while moving freely it stops, lifts and goes to the next spot. It only needs the
-joint positions.
+The model has the table at z = 0, but the bottom of the base is 2.4 mm lower and calibration errors add more. So you
+measure it by hand:
 
-- **Before you start:** clear the table, put something soft on it the first time, and keep a hand near the power switch.
-- **The result** is the height per spot. The **highest** one counts, so the arm presses into the table nowhere. It warns
-  when the spots differ by more than 4 mm: that points to a calibration error or a tilted table.
+1. Hold the follower: its torque turns off.
+2. Close the gripper, point it straight down and rest its tip on the table, without pushing. Press Enter.
+3. Do this at five spots, close by and far away, left and right. It prints the height of each one.
+
+- **The highest spot counts**, so the arm presses into the table nowhere. It warns when the spots differ by more than
+  4 mm: the gripper wasn't on the table somewhere, the calibration is a bit off, or the table is not flat and level.
 - **It asks before it writes** `z_min` = height + `touch_depth` to `safety.json` (with `touch_depth` 0: height + 1 cm).
-- **Limits:** the joint limits, `max_step` and the other bounds apply. Instead of `z_min` it stops 3 cm below the expected
-  table, and ends with an error when it found nothing.
+- **A fingertip must be the lowest point of the arm.** Otherwise it says which point is lower, and asks for the spot again.
 
-In the sim it was at most 0.7 mm too low, for tables from 20 mm below to 10 mm above z = 0. The arm pressed with up to
-36 N. With one or three joints 1.5° off it measured 2.7 to 7.3 mm too low, depending on the spot. That is where the model,
-with the same error, believes the table is, so it still fits the arm at the highest spot. At the lower ones the
-fingertips stop a few millimetres above the table.
+The height follows from the joint angles and the model of the gripper. Compared with its meshes that is at most 1.3 mm
+too high with the closed gripper within 23° of straight down, and 2.7 mm at 70°. Calibration errors and play in the
+gears come on top of that.
 
 Measure again after a new calibration, or when the arm or the table moved. `so101-rl` compares `z_min` with the
 workspace a policy was trained with, and warns when it differs.

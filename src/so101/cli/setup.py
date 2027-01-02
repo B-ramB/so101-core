@@ -11,15 +11,20 @@ Steps:
   3. If needed, calibrate both arms. Files are saved as
      so101_config/calibration/leader_arm_<date>.json and follower_arm_<date>.json.
   4. Save the result to so101_config/arm_config.json.
-  5. Record the follower's rest pose (fold it by hand) into so101_config/safety.json -> rest_pose: where the arm
-     moves before its torque goes off. Offered by default after a new follower calibration.
-  6. Print the so101-teleop command.
+  5. Measure the height of the table (rest the follower's gripper on it by hand) and store it as
+     so101_config/safety.json -> workspace.z_min, so the arm touches it gently.
+  6. Record the follower's rest pose (fold it by hand) into so101_config/safety.json -> rest_pose: where the arm
+     moves before its torque goes off.
+  7. Print the so101-teleop command.
+
+Steps 5 and 6 are offered by default after a new follower calibration.
 
 so101_config/ is created at the root of the project you run this in (the nearest folder with a pyproject.toml).
 The folder can be changed with the SO101_HOME environment variable.
 
 Run with:
     uv run so101-setup
+    uv run so101-setup --table         # only measure the height of the table (needs arm_config.json)
     uv run so101-setup --rest-pose     # only record the follower's rest pose (needs arm_config.json)
 """
 
@@ -35,6 +40,7 @@ from so101.conventions import FOLLOWER_TYPE, LEADER_TYPE
 from so101.description import RobotDescription
 from so101.hardware.calibration import run_calibration, select_existing_calibration
 from so101.hardware.rest_pose import setup_rest_pose
+from so101.hardware.table import setup_table
 from so101.hardware.usb_config import setup_usb, usb_config_path
 from so101.urdf import fetch_urdfs, urdfs_present
 from so101.utils.paths import (
@@ -134,6 +140,15 @@ def main() -> None:
     if ensure_user_config():
         print(f"\nCreated {pretty(VIS_CONFIG_PATH)} from the package defaults.")
 
+    # Before the rest pose, which is checked against the new z_min.
+    if ask_yes_no(
+        f"\nMeasure the height of the table, by resting the follower's gripper on it, into {pretty(SAFETY_CONFIG_PATH)}?",
+        default=calibrated_follower,
+    ):
+        setup_table(config)
+    else:
+        print("Skipping. Measure it later with `uv run so101-setup --table`.")
+
     if ask_yes_no(
         f"\nRecord the follower's rest pose (where it moves before torque off) into {pretty(SAFETY_CONFIG_PATH)}?",
         default=calibrated_follower,
@@ -144,8 +159,6 @@ def main() -> None:
 
     cleanup_unused_files(leader_id, follower_id, today)
 
-    print("\nMeasure the height of the table, so the gripper touches it gently (clear the table first):\n")
-    print("    uv run so101-measure-table")
     print("\nStart teleoperation with:\n")
     print("    uv run so101-teleop")
     print("\nOr drive the MuJoCo sim with the leader arm:\n")
@@ -156,12 +169,19 @@ def run() -> None:
     """Entry point of `so101-setup`."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
+        "--table", action="store_true", help="only measure the height of the table into so101_config/safety.json"
+    )
+    parser.add_argument(
         "--rest-pose", action="store_true", help="only record the follower's rest pose into so101_config/safety.json"
     )
     args = parser.parse_args()
     try:
-        if args.rest_pose:
-            setup_rest_pose(load_config(roles=("follower",)))
+        if args.table or args.rest_pose:
+            config = load_config(roles=("follower",))
+            if args.table:
+                setup_table(config)
+            if args.rest_pose:
+                setup_rest_pose(config)
         else:
             main()
     except KeyboardInterrupt:
