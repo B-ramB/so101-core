@@ -102,6 +102,7 @@ so101_config/
 ├── calibration/        leader / follower calibration files
 ├── visualization.json  camera pose and joint offsets for the Rerun models
 ├── safety.json         soft joint limits, max step, workspace and rest pose for SafeFollower
+├── placement_area.json where things are picked up and put down (so101-setup --table)
 ├── arm_config.json     ports, which calibration is used, camera
 ├── usb_configs/        dated port / camera detection results
 └── mujoco/             MuJoCo model generated from the follower URDF

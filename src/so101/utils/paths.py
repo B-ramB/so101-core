@@ -12,6 +12,7 @@ this package gets its own `so101_config/`, so it is clear which URDFs and calibr
         calibration/         lerobot calibration files
         visualization.json   camera pose and joint offsets
         safety.json          soft joint limits and step limits for SafeFollower (`so101.safety`)
+        placement_area.json  where things are picked up and put down (`so101.placement`)
         arm_config.json      ports + which calibration is in use
         usb_configs/         dated port / camera detection results
         mujoco/              MuJoCo model generated from the follower URDF (`so101.sim.model`)
@@ -48,6 +49,7 @@ CALIBRATION_DIR = SO101_HOME / "calibration"
 USB_CONFIG_DIR = SO101_HOME / "usb_configs"
 VIS_CONFIG_PATH = SO101_HOME / "visualization.json"
 SAFETY_CONFIG_PATH = SO101_HOME / "safety.json"
+PLACEMENT_AREA_PATH = SO101_HOME / "placement_area.json"
 DESCRIPTION_CONFIG_PATH = SO101_HOME / "description.json"
 # Your copy of the arm points, written by `so101-urdf check` when it records another URDF than the packaged points
 KINEMATICS_CONFIG_PATH = SO101_HOME / "kinematics.json"

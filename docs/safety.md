@@ -254,10 +254,13 @@ measure it by hand:
 
 1. Hold the follower: its torque turns off.
 2. Close the gripper, point it straight down and rest its tip on the table, without pushing. Press Enter.
-3. Do this at five spots, close by and far away, left and right. It prints the height of each one.
+3. Do this at the four corners of your [placement area](setup.md#the-placement-area) and in its middle. It prints the
+   height of each one.
 
 - **The highest spot counts**, so the arm presses into the table nowhere. It warns when the spots differ by more than
   4 mm: the gripper wasn't on the table somewhere, the calibration is a bit off, or the table is not flat and level.
+- **Outside those spots the height is not measured.** With a joint 1.5° off, the table can seem several millimetres higher
+  or lower elsewhere. A larger area covers more of it.
 - **It asks before it writes** `z_min` = height + `touch_depth` to `safety.json` (with `touch_depth` 0: height + 1 cm).
 - **A fingertip must be the lowest point of the arm.** Otherwise it says which point is lower, and asks for the spot again.
 
